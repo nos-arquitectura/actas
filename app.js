@@ -304,7 +304,7 @@ function render() {
     else nodes = viewObras();
   }
   app.replaceChildren(...nodes);
-  if (S.route.view === "visita" && document.getElementById("visitaView")) { renderApuntes(); renderFases(); renderAsistentes(); renderPending(); }
+  if (S.route.view === "visita" && document.getElementById("visitaView")) { renderApuntes(); renderFases(); renderAsistentes(); renderPending(); nuevosExtras(); }
   syncMics();
 }
 
@@ -563,9 +563,10 @@ function viewVisita(obraId, visitaId) {
       h("span", { class: "lbl", style: "margin-top:0" }, "Fase / zona tratada"),
       h("div", { class: "chips", id: "faseChips" }),
       h("div", { class: "hint" }, "Cada fase será un apartado de “Asuntos tratados en obra” en el acta."),
-      h("div", { class: "lblrow", style: "margin-top:16px" }, h("label", { class: "lbl", for: "notaInput" }, "Apunte"), micBtn("nota")),
+      h("div", { class: "lblrow", style: "margin-top:16px" }, h("label", { class: "lbl", for: "notaInput" }, "Apunte · descripción"), micBtn("nota")),
       h("div", { class: "live", dataset: { live: "nota" } }),
       nota,
+      h("div", { id: "extrasNuevo" }),
       h("div", { id: "pending" }),
       h("div", { class: "row", style: "margin-top:12px" },
         h("button", { class: "btn btn-secondary", onclick: () => fotoCam.click() }, "Hacer foto"),
@@ -581,9 +582,11 @@ function viewVisita(obraId, visitaId) {
   root.append(h("div", { id: "entries" }));
 
   const acta = h("div", { class: "card", id: "actaCard" },
-    h("span", { class: "lbl", style: "margin-top:0" }, "Asuntos tratados en obra"),
-    h("p", { class: "hint", style: "margin-top:0" }, "Cada fase es un asunto del acta, con su descripción, deficiencia, subsanación y nota. Si dejas la descripción vacía, se usan los apuntes tal cual; lo demás que quede vacío saldrá en blanco para completarlo en Word." + (CFG.IA_ACTIVA ? " “Redactar con IA” convierte los apuntes en texto de acta para que lo revises." : "")),
-    h("div", { id: "actaFases" }),
+    h("p", { class: "hint", style: "margin-top:0" }, "El acta se monta sola con los apuntes: cada fase es un asunto, con sus descripciones, deficiencias, subsanaciones y notas. Lo que falte saldrá en blanco o como XXX para completarlo en Word."),
+    h("details", { class: "revisar" },
+      h("summary", null, "Revisar texto del acta"),
+      h("p", { class: "hint" }, "Lo que escribas aquí sustituye a lo que viene de los apuntes en ese apartado. Si lo dejas vacío, se usan los apuntes (los ves en gris)." + (CFG.IA_ACTIVA ? " “Redactar con IA” convierte los apuntes en texto de acta para que lo revises." : "")),
+      h("div", { id: "actaFases" })),
     h("div", { class: "row", style: "margin-top:14px" },
       !ro && CFG.IA_ACTIVA ? h("button", { class: "btn btn-secondary", id: "btnRedactar", onclick: redactarIA }, "Redactar con IA") : null,
       h("button", { class: "btn btn-primary", id: "btnPdf", onclick: descargarPdf }, "Descargar acta PDF")),
@@ -739,7 +742,8 @@ function entryEl(a) {
   const autor = a.autor_id && S.names[a.autor_id];
   const el = h("div", { class: "entry", dataset: { entry: a.id } },
     h("div", { class: "entry-top" }, h("span", { class: "badge", text: a.fase || "Otros" }), h("span", { class: "time" }, fmtHora(a.ts), autor ? " · " + autor : "")),
-    a.nota ? h("p", { text: a.nota }) : null,
+    ...(() => { const pt = partesNota(a.nota); return [pt.descripcion ? h("p", { text: pt.descripcion }) : null,
+      ...EXTRA_APUNTE.filter(([k]) => pt[k]).map(([k, et]) => h("p", { class: "extra" + (k === "nota" ? " gris" : "") }, h("b", { text: et.toUpperCase() + ": " }), pt[k]))]; })(),
     (a.fotos || []).length ? h("div", { class: "thumbs" }, a.fotos.map(f => h("button", { type: "button", class: "thumb", onclick: () => lightbox(src(f)), "aria-label": "Ver foto" }, h("img", { src: src(f), alt: "Foto del apunte", loading: "lazy" })))) : null,
     a.audio ? audioEl(a.audio) : null);
   if (!S.readOnly) {
@@ -776,19 +780,22 @@ function audioEl(au) {
 function editarApunte(a, el) {
   S.editing = a.id;
   const key = "edit:" + a.id;
-  const ta = h("textarea", { value: a.nota || "", dataset: { field: key } });
+  const pt = partesNota(a.nota);
+  const ta = h("textarea", { value: pt.descripcion, dataset: { field: key }, "aria-label": "Descripción" });
+  const extras = camposExtra(key, pt);
   const sel = h("select", { "aria-label": "Fase" }, [...new Set([...fasesDe(curObra()), a.fase])].map(f => h("option", { value: f, text: f })));
   sel.value = a.fase;
   const save = h("button", { class: "btn btn-primary btn-sm" }, "Guardar");
   const cancel = h("button", { class: "btn btn-secondary btn-sm" }, "Cancelar");
-  const close = () => { S.editing = null; if (S.dictKey === key) pararDictado(); renderApuntes(); };
+  const close = () => { S.editing = null; if (S.dictKey === key || S.dictKey?.startsWith(key + ":")) pararDictado(); renderApuntes(); };
   save.addEventListener("click", async () => {
     save.disabled = true;
-    try { await q(S.sb.from("apuntes").update({ nota: ta.value.trim(), fase: sel.value }).eq("id", a.id)); Object.assign(a, { nota: ta.value.trim(), fase: sel.value }); close(); }
+    const nuevaNota = unirNota({ descripcion: ta.value, ...extras.valores() });
+    try { await q(S.sb.from("apuntes").update({ nota: nuevaNota, fase: sel.value }).eq("id", a.id)); Object.assign(a, { nota: nuevaNota, fase: sel.value }); close(); }
     catch { save.disabled = false; toast("No se pudo guardar el apunte.", true); }
   });
   cancel.addEventListener("click", close);
-  el.replaceChildren(h("div", { class: "lblrow", style: "margin-top:0" }, sel, micBtn(key)), h("div", { class: "live", dataset: { live: key } }), ta, h("div", { class: "row", style: "margin-top:8px" }, save, cancel));
+  el.replaceChildren(h("div", { class: "lblrow", style: "margin-top:0" }, sel, micBtn(key)), h("div", { class: "live", dataset: { live: key } }), ta, extras.el, h("div", { class: "row", style: "margin-top:8px" }, save, cancel));
   syncMics(); ta.focus();
 }
 
@@ -800,14 +807,58 @@ async function borrarApunte(a) {
   } catch { toast("No se pudo eliminar el apunte.", true); }
 }
 
+/* Apartados de un apunte. Se guardan en el propio texto del apunte, una línea por apartado:
+   descripción, y después "Deficiencia: …", "Subsanación: …", "Nota: …" (así no cambia la base de datos
+   y los apuntes antiguos siguen valiendo como descripción). */
+const EXTRA_APUNTE = [["deficiencia", "Deficiencia"], ["subsanacion", "Subsanación"], ["nota", "Nota"]];
+function partesNota(txt) {
+  const pt = { descripcion: [], deficiencia: [], subsanacion: [], nota: [] };
+  let cur = "descripcion";
+  for (const raw of String(txt || "").split(/\r?\n/)) {
+    const x = /^\s*(?:\d+\.\s*)?(deficiencia|subsanaci[oó]n|nota)\s*:\s*(.*)$/i.exec(raw);
+    if (x) { cur = sinAcentos(x[1]); if (x[2].trim()) pt[cur].push(x[2].trim()); }
+    else if (raw.trim()) pt[cur].push(raw.trim());
+  }
+  return Object.fromEntries(Object.entries(pt).map(([k, v]) => [k, v.join("\n")]));
+}
+function unirNota(pt) {
+  const out = [String(pt.descripcion || "").trim()];
+  for (const [k, et] of EXTRA_APUNTE) { const t = String(pt[k] || "").trim(); if (t) out.push(`${et}: ${t}`); }
+  return out.filter(Boolean).join("\n");
+}
+// Botones "+ Deficiencia / + Subsanación / + Nota" que abren su casilla (con dictado) solo si se pulsan
+function camposExtra(prefijo, ini = {}) {
+  const tas = {}, btn = {};
+  const zona = h("div", { class: "extras" }), botones = h("div", { class: "chips extras-btn" });
+  const abrir = (k, et, foco) => {
+    if (tas[k]) return;
+    const fkey = prefijo + ":" + k;
+    tas[k] = h("textarea", { class: "corto", dataset: { field: fkey }, "aria-label": et, value: ini[k] || "" });
+    zona.append(h("div", { class: "lblrow" }, h("span", { class: "lbl sub" }, et), micBtn(fkey)), h("div", { class: "live", dataset: { live: fkey } }), tas[k]);
+    btn[k].remove(); syncMics();
+    if (foco) tas[k].focus();
+  };
+  EXTRA_APUNTE.forEach(([k, et]) => { btn[k] = h("button", { type: "button", class: "chip add", onclick: () => abrir(k, et, true) }, "+ " + et); botones.append(btn[k]); });
+  EXTRA_APUNTE.forEach(([k, et]) => { if (String(ini[k] || "").trim()) abrir(k, et, false); });
+  return { el: h("div", null, zona, botones), valores: () => Object.fromEntries(EXTRA_APUNTE.map(([k]) => [k, tas[k]?.value || ""])) };
+}
+let extrasNuevo = null;
+function nuevosExtras() {
+  const box = document.getElementById("extrasNuevo");
+  if (!box) return;
+  if (S.dictKey?.startsWith("nota:")) pararDictado();
+  extrasNuevo = camposExtra("nota");
+  box.replaceChildren(extrasNuevo.el);
+}
+
 async function addApunte() {
   const nota = document.getElementById("notaInput");
-  const texto = nota.value.trim();
+  const texto = unirNota({ descripcion: nota.value, ...(extrasNuevo?.valores() || {}) });
   if (S.rec) { toast("Para la grabación antes de añadir el apunte.", true); return; }
   if (S.pendFotos.some(f => f.busy) || S.pendAudio?.busy) { toast("Espera a que terminen de subirse los adjuntos.", true); return; }
   if (!texto && !S.pendFotos.length && !S.pendAudio) { toast("Añade texto, foto o audio.", true); return; }
   const btn = document.getElementById("addBtn"); btn.disabled = true;
-  if (S.dictKey === "nota") pararDictado();
+  if (S.dictKey === "nota" || S.dictKey?.startsWith("nota:")) pararDictado();
   const v = curVisita();
   const fase = S.faseLocal ?? v?.fase_activa ?? fasesDe(curObra())[0];
   const row = {
@@ -820,7 +871,7 @@ async function addApunte() {
     S.pendFotos.forEach(f => f.localUrl && S.urls.set(f.path, f.localUrl));
     if (S.pendAudio?.localUrl) S.urls.set(S.pendAudio.path, S.pendAudio.localUrl);
     S.apuntes.set(row.id, { ...row, autor_id: S.me?.user_id });
-    nota.value = ""; S.pendFotos = []; S.pendAudio = null; renderPending(); renderApuntes();
+    nota.value = ""; S.pendFotos = []; S.pendAudio = null; renderPending(); nuevosExtras(); renderApuntes();
     toast("Apunte guardado");
   } catch { toast("No se pudo guardar el apunte. Comprueba la conexión.", true); }
   btn.disabled = false;
@@ -1072,7 +1123,7 @@ function renderActaFases() {
       let ta = existing.get(key);
       if (!ta) {
         ta = h("textarea", { class: campo === "descripcion" ? null : "corto", dataset: { acta: key, field: fkey }, disabled: S.readOnly, "aria-label": `${etiqueta} · ${fase}`,
-          placeholder: campo === "descripcion" ? list.map(a => "· " + (a.nota || "(foto/audio)")).join("\n") : "Opcional. Si lo dejas vacío, queda en blanco para completarlo en Word." });
+          placeholder: (() => { const t = list.map(a => partesNota(a.nota)[campo]).filter(Boolean).join("\n"); return t || (campo === "descripcion" ? "(apuntes sin texto)" : "Vacío: saldrá en blanco para completarlo en Word."); })() });
         ta.addEventListener("input", () => {
           const cur = { ...(curVisita()?.redaccion || {}), ...(S.visitaQueue.redaccion || {}) };
           cur[fase] = { ...redFase(cur, fase), [campo]: ta.value };
@@ -1226,15 +1277,12 @@ function tieneTexto(r) { return typeof r === "string" ? !!r.trim() : !!r && type
 // van a su apartado, salvo que ese apartado se haya escrito aparte.
 function faseModelo(fase, list, red) {
   const r = redFase(red, fase);
-  const base = r.descripcion?.trim() ? r.descripcion.trim().split(/\r?\n/) : list.filter(a => a.nota?.trim()).flatMap(a => a.nota.trim().split(/\r?\n/));
-  const m = { cuerpo: [], deficiencia: [], subsanacion: [], nota: [] };
-  for (const raw of base) {
-    const l = raw.trim();
-    const x = /^(?:\d+\.\s*)?(deficiencia|subsanaci[oó]n|nota)\s*[:.\-–]\s*(.*)$/i.exec(l);
-    if (x) m[sinAcentos(x[1])].push(x[2]);
-    else if (l) m.cuerpo.push(l);
-  }
-  for (const k of ["deficiencia", "subsanacion", "nota"]) if (typeof r[k] === "string" && r[k].trim()) m[k] = r[k].trim().split(/\r?\n/).map(t => t.trim()).filter(Boolean);
+  const ap = list.map(a => partesNota(a.nota));
+  const rd = r.descripcion?.trim() ? partesNota(r.descripcion) : null;
+  const lineas = (t) => String(t || "").split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+  const m = { cuerpo: rd ? lineas(rd.descripcion) : ap.flatMap(p => lineas(p.descripcion)) };
+  // Cada apartado: lo escrito al revisar el acta o, si está vacío, lo de todos los apuntes de la fase
+  for (const k of ["deficiencia", "subsanacion", "nota"]) m[k] = typeof r[k] === "string" && r[k].trim() ? lineas(r[k]) : [...(rd ? lineas(rd[k]) : []), ...ap.flatMap(p => lineas(p[k]))];
   return m;
 }
 // Lo que no se sabe no se inventa: "XXX" para completarlo en Word.

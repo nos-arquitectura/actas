@@ -163,3 +163,11 @@ input[type=email], input[type=password] { width: 100%; background: var(--panel2)
 
 .chips.estudio { margin-top: 10px; gap: 6px; }
 .chips.estudio:empty { display: none; }
+
+.extras-btn { margin-top: 8px; gap: 6px; }
+.extras-btn .chip { padding: 6px 12px; font-size: 12.5px; }
+.entry p.extra { margin: 4px 0 0; font-size: 13.5px; }
+.entry p.extra b { font-weight: 600; font-size: 11.5px; letter-spacing: .04em; }
+.entry p.extra.gris { color: var(--muted); }
+details.revisar { margin: 4px 0 6px; }
+details.revisar summary { cursor: pointer; font-size: 14px; font-weight: 600; padding: 8px 0; }
