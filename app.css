@@ -21,6 +21,14 @@
   --shade: rgba(0,0,0,.9);
   --font: "Figtree", "Helvetica Neue", -apple-system, BlinkMacSystemFont, Arial, sans-serif;
 }
+
+/* Tema oscuro: solo si la persona lo activa desde la app (por defecto, claro) */
+:root[data-theme="dark"] {
+  --bg: #131313; --panel: #1b1b1b; --panel2: #232322; --text: #ececea; --muted: #9a9a95; --line: #333331;
+  --ink: #ececea; --on-ink: #131313; --danger: #ec7b70; --danger-soft: #3a201e; --ok: #7cc49d; --ok-soft: #1c2f25; --rec: #ff6a5d;
+  color-scheme: dark;
+}
+:root[data-theme="dark"] .brand .brandlogo { filter: invert(1); }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--font); font-size: 15px; line-height: 1.45; -webkit-tap-highlight-color: transparent; }
 body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 10; background: var(--bg); }

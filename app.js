@@ -294,6 +294,19 @@ function setSaveState(txt, err) {
   if (el) { el.textContent = txt; el.classList.toggle("err", !!err); }
 }
 
+/* ---------- tema claro / oscuro (claro por defecto; se recuerda en este dispositivo) ---------- */
+function temaActual() { return document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light"; }
+function aplicarTema(t) {
+  if (t === "dark") document.documentElement.setAttribute("data-theme", "dark"); else document.documentElement.removeAttribute("data-theme");
+  try { localStorage.setItem("nos_tema", t); } catch {}
+  const m = document.querySelector('meta[name="color-scheme"]'); if (m) m.content = t;
+  const tc = document.querySelector('meta[name="theme-color"]'); if (tc) tc.content = t === "dark" ? "#131313" : "#ffffff";
+}
+function temaBtn() {
+  const oscuro = temaActual() === "dark";
+  return h("button", { class: "btn-link", style: "padding:0;font-size:inherit;text-decoration:underline", onclick: (e) => { aplicarTema(temaActual() === "dark" ? "light" : "dark"); e.currentTarget.textContent = temaActual() === "dark" ? "Tema claro" : "Tema oscuro"; } }, oscuro ? "Tema claro" : "Tema oscuro");
+}
+
 /* ---------- vista: inicio de sesión ---------- */
 function viewLogin() {
   const email = h("input", { type: "email", id: "l_email", autocomplete: "username", inputmode: "email", placeholder: "nombre@estudio.com" });
@@ -316,7 +329,7 @@ function viewLogin() {
     try { await q(S.sb.auth.signInWithPassword({ email: email.value.trim(), password: pass.value })); }
     catch (e) { msg.textContent = /invalid/i.test(e?.message || "") ? "Correo o contraseña incorrectos." : "No se pudo entrar. Comprueba la conexión."; entrar.disabled = false; }
   });
-  return [topnav("Actas de visita de obra"), form, h("p", { class: "foot" }, "Acceso solo para el equipo. Si no tienes cuenta, pide una invitación.")];
+  return [topnav("Actas de visita de obra"), form, h("p", { class: "foot" }, "Acceso solo para el equipo. Si no tienes cuenta, pide una invitación. · ", temaBtn())];
 }
 
 function viewNuevaClave() {
@@ -363,7 +376,8 @@ function viewObras() {
     out.push(h("button", { class: "fab", "aria-label": "Nueva obra", onclick: () => go("nueva-obra") }, "+"));
   }
   out.push(h("p", { class: "foot" }, S.me?.nombre ? `Has entrado como ${S.me.nombre} · ` : "",
-    h("button", { class: "btn-link", style: "padding:0;font-size:inherit;text-decoration:underline", onclick: () => { S.needPassword = "cambio"; render(); } }, "Cambiar contraseña")));
+    h("button", { class: "btn-link", style: "padding:0;font-size:inherit;text-decoration:underline", onclick: () => { S.needPassword = "cambio"; render(); } }, "Cambiar contraseña"),
+    " · ", temaBtn()));
   return out;
 }
 

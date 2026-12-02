@@ -7,6 +7,7 @@
 <meta name="description" content="Actas de visita de obra de nos arquitectura">
 <meta name="theme-color" content="#ffffff">
 <meta name="color-scheme" content="light">
+<script>try{if(localStorage.getItem("nos_tema")==="dark")document.documentElement.setAttribute("data-theme","dark")}catch(e){}</script>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png" type="image/png">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
@@ -14,7 +15,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Actas nos">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
-<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="app.css?v=9">
 <style>
 :root { box-sizing: border-box; padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); }
 html { scroll-padding-top: env(safe-area-inset-top, 0px); }
@@ -31,6 +32,6 @@ img { max-width: 100%; }
 <div class="lightbox" id="lightbox" hidden></div>
 <script src="vendor/supabase.min.js"></script>
 <script src="config.js"></script>
-<script src="app.js"></script>
+<script src="app.js?v=9"></script>
 </body>
 </html>
