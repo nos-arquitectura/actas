@@ -5,7 +5,8 @@ Los datos, fotos y audios se guardan en Supabase; la web se publica gratis con G
 
 ## Qué hace
 
-- Obras con sus agentes (promotor, constructor, dirección facultativa, coordinador de SyS).
+- Obras con sus personas (nombre, NIF, nº de colegiado y papel: promotor, proyectista, constructor, jefe de obra, dirección facultativa, coordinador de SyS).
+- En cada visita se marcan los asistentes de esa lista; cada asunto tiene descripción, deficiencia, subsanación y nota.
 - Visitas con fecha, horario, asistentes y estado general.
 - Apuntes por fase con texto, fotos (se convierten a JPEG, también HEIC de iPhone) y audio (grabado en la app o elegido del móvil).
 - Dictado por voz (Chrome, Edge, Safari; no Firefox).
@@ -52,4 +53,5 @@ Los datos, fotos y audios se guardan en Supabase; la web se publica gratis con G
 | `manifest.webmanifest`, `sw.js`, `icons/` | Instalación como app |
 | `vendor/` | Librerías (Supabase, jsPDF, docx, JSZip, heic2any) |
 | `supabase/schema.sql` | Tablas, permisos y almacenamiento |
+| `supabase/fase2.sql` | Actualización: personas de la obra y asistentes (solo para proyectos creados antes; ya incluida en `schema.sql`) |
 | `supabase/functions/redactar/` | Función de IA |

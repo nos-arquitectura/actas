@@ -100,6 +100,25 @@ async function q(promise) {
   return data;
 }
 
+// Si aún no se ha ejecutado supabase/fase2.sql, la base de datos no tiene las columnas nuevas:
+// se guarda todo lo demás y se avisa una vez.
+function sinColumnaNueva(e) { return (e?.code === "PGRST204" || e?.code === "42703") && /personas|asistentes_ids/.test(String(e?.message || "")); }
+function avisarBD() {
+  if (S.sinFase2) return;
+  S.sinFase2 = true;
+  toast("Falta un paso en la base de datos (supabase/fase2.sql): de momento no se guardan las personas ni los asistentes marcados.", true);
+  renderAsistentes();
+}
+async function escribir(consulta, datos) {
+  try { return await q(consulta(datos)); }
+  catch (e) {
+    if (!sinColumnaNueva(e)) throw e;
+    avisarBD();
+    const { personas, asistentes_ids, ...resto } = datos;
+    return await q(consulta(resto));
+  }
+}
+
 /* ---------- arranque y sesión ---------- */
 async function init() {
   parseRoute();
@@ -256,7 +275,7 @@ function onData(kind) {
     if (!document.getElementById("visitaView")) return render();
     if (kind === "apuntes") return renderApuntes();
     if (kind === "visitas") return syncVisitaFields();
-    if (kind === "obras") return renderFases();
+    if (kind === "obras") { renderAsistentes(); return renderFases(); }
   }
 }
 
@@ -278,7 +297,7 @@ function render() {
     else nodes = viewObras();
   }
   app.replaceChildren(...nodes);
-  if (S.route.view === "visita" && document.getElementById("visitaView")) { renderApuntes(); renderFases(); renderPending(); }
+  if (S.route.view === "visita" && document.getElementById("visitaView")) { renderApuntes(); renderFases(); renderAsistentes(); renderPending(); }
   syncMics();
 }
 
@@ -389,19 +408,47 @@ function viewObraForm(obraId) {
   const inputs = {};
   const field = ([k, label, ph]) => { inputs[k] = h("input", { type: "text", id: "f_" + k, value: v[k] || "", placeholder: ph, disabled: S.readOnly }); return [h("label", { class: "lbl", for: "f_" + k }, label), inputs[k]]; };
   const out = [topnav(o ? "Editar obra" : "Nueva obra", o ? "obra-" + o.id : "")];
+  // Personas de la obra (en obras antiguas salen de los textos de cada rol)
+  const lista = personasDe(v).map(p => ({ ...p, roles: [...(p.roles || [])] }));
+  const box = h("div", { id: "personasBox" });
+  const personaEl = (p) => {
+    const inp = (campo, ph, label) => { const el = h("input", { type: "text", value: p[campo] || "", placeholder: ph, disabled: S.readOnly, "aria-label": label }); el.addEventListener("input", () => { p[campo] = el.value; }); return el; };
+    return h("div", { class: "persona" },
+      inp("nombre", "Nombre y apellidos (o empresa)", "Nombre"),
+      h("div", { class: "row" }, inp("nif", "NIF", "NIF"), inp("col", "Nº colegiado (ej. 1234 COACV)", "Número de colegiado")),
+      h("div", { class: "chips roles", role: "group", "aria-label": "Papel en la obra" }, ROLES.map(([, k]) => h("button", { type: "button", class: "chip", "aria-pressed": String(p.roles.includes(k)), disabled: S.readOnly, onclick: (e) => {
+        const on = !p.roles.includes(k);
+        p.roles = on ? [...p.roles, k] : p.roles.filter(x => x !== k);
+        e.currentTarget.setAttribute("aria-pressed", String(on));
+      } }, ROL_CORTO[k]))),
+      S.readOnly ? null : h("button", { type: "button", class: "btn-link quitar", onclick: () => { lista.splice(lista.indexOf(p), 1); pintar(); } }, "Quitar persona"));
+  };
+  const pintar = () => box.replaceChildren(...(lista.length ? lista.map(personaEl) : [h("p", { class: "hint", style: "margin:0" }, "Aún no hay personas.")]));
+  pintar();
   out.push(h("div", { class: "card" },
-    h("h2", { class: "section" }, "Datos de la obra"), OBRA_FIELDS.slice(0, 7).map(field),
-    h("h2", { class: "section" }, "Dirección facultativa"), OBRA_FIELDS.slice(7).map(field)));
+    h("h2", { class: "section" }, "Datos de la obra"), OBRA_FIELDS.slice(0, 3).map(field),
+    h("h2", { class: "section" }, "Personas de la obra"),
+    h("p", { class: "hint", style: "margin-top:0" }, "Promotor, proyectista, constructor, dirección facultativa… con su NIF y nº de colegiado. Marca su papel (puede tener varios). En cada visita solo tendrás que marcar quién asiste."),
+    box,
+    S.readOnly ? null : h("button", { type: "button", class: "btn btn-secondary btn-sm", style: "margin-top:10px", onclick: () => {
+      lista.push({ id: uuid(), nombre: "", nif: "", col: "", roles: [] }); pintar(); box.lastElementChild?.querySelector("input")?.focus();
+    } }, "+ Añadir persona")));
   if (S.readOnly) return out;
   const guardar = h("button", { class: "btn btn-primary btn-block", style: "margin-top:14px", onclick: async () => {
-    const data = {}; OBRA_FIELDS.forEach(([k]) => data[k] = inputs[k].value.trim());
+    const data = {}; OBRA_FIELDS.slice(0, 3).forEach(([k]) => data[k] = inputs[k].value.trim());
     if (!data.nombre) { toast("Ponle un nombre a la obra.", true); inputs.nombre.focus(); return; }
+    const personas = lista.map(p => ({ id: p.id || uuid(), nombre: (p.nombre || "").trim(), nif: (p.nif || "").trim(), col: (p.col || "").trim(), roles: p.roles }))
+      .filter(p => p.nombre || p.nif || p.col);
+    if (personas.some(p => !p.nombre)) { toast("Falta el nombre de alguna persona.", true); return; }
+    data.personas = personas;
+    // Se siguen rellenando los campos de texto de cada rol (compatibilidad con datos y ZIP anteriores)
+    ROLES.forEach(([, k]) => { data[k] = textoRol(personas, k); });
     guardar.disabled = true;
     try {
-      if (o) { await q(S.sb.from("obras").update(data).eq("id", o.id)); await cargarObras(); go("obra-" + o.id); }
+      if (o) { await escribir(d => S.sb.from("obras").update(d).eq("id", o.id), data); await cargarObras(); go("obra-" + o.id); }
       else {
         const id = uuid();
-        await q(S.sb.from("obras").insert({ id, ...data, fases: [...DEFAULT_FASES] }));
+        await escribir(d => S.sb.from("obras").insert(d), { id, ...data, fases: [...DEFAULT_FASES] });
         await cargarObras(); go("obra-" + id);
       }
     } catch { guardar.disabled = false; toast("No se pudo guardar la obra. Comprueba la conexión.", true); }
@@ -435,10 +482,11 @@ function viewObraDetail(obraId) {
   const o = S.obras.get(obraId);
   if (!o) return [topnav("Obra", ""), h("p", { class: "empty" }, "Esta obra no existe o se ha eliminado.")];
   const out = [topnav(o.nombre || "Obra", "")];
-  const ag = OBRA_FIELDS.slice(2).filter(([k]) => o[k]);
+  const ps = personasDe(o);
   out.push(h("div", { class: "card" },
     h("div", { style: "font-size:13px;color:var(--muted)", text: o.emplazamiento || "Sin emplazamiento" }),
-    ag.length ? h("dl", { class: "agentes" }, ag.map(([k, l]) => [h("dt", { text: l }), h("dd", { text: o[k] })])) : null,
+    o.licencia ? h("div", { style: "font-size:13px;color:var(--muted)", text: "Licencia: " + o.licencia }) : null,
+    ps.length ? h("dl", { class: "agentes" }, ps.map(p => [h("dt", { text: (p.roles || []).map(k => ROL_CORTO[k]).filter(Boolean).join(" · ") || "Otros" }), h("dd", { text: [p.nombre, p.nif && "NIF " + p.nif, p.col && "COL " + p.col].filter(Boolean).join(" · ") })])) : null,
     S.readOnly ? null : h("button", { class: "btn btn-secondary btn-sm", style: "margin-top:12px", onclick: () => go(`obra-${o.id}-editar`) }, "Editar datos de la obra")));
   out.push(h("h2", { class: "section" }, "Visitas"));
   const vs = [...S.visitas.values()].sort((a, b) => (b.fecha || "").localeCompare(a.fecha || "") || tsNum(b.creada) - tsNum(a.creada));
@@ -446,7 +494,7 @@ function viewObraDetail(obraId) {
   else if (!vs.length) out.push(h("div", { class: "empty" }, "Aún no hay visitas registradas en esta obra."));
   vs.forEach(v => out.push(h("a", { class: "visita-row", href: `#visita-${o.id}-${v.id}` },
     h("div", null, h("div", { class: "d", text: fmtFecha(v.fecha) }), h("div", { class: "h", text: v.horario || "" })),
-    h("div", { class: "n" }, `${v.nApuntes || 0} apunte${v.nApuntes === 1 ? "" : "s"}`, v.redaccion && Object.values(v.redaccion).some(t => t?.trim?.()) ? [h("br"), h("span", { class: "tag" }, "Acta redactada")] : null))));
+    h("div", { class: "n" }, `${v.nApuntes || 0} apunte${v.nApuntes === 1 ? "" : "s"}`, v.redaccion && Object.values(v.redaccion).some(tieneTexto) ? [h("br"), h("span", { class: "tag" }, "Acta redactada")] : null))));
   if (!S.readOnly) out.push(h("button", { class: "btn btn-primary btn-block", style: "margin-top:16px", onclick: () => nuevaVisita(o) }, "+ Nueva visita"));
   out.push(finalizarCard(o));
   return out;
@@ -476,8 +524,10 @@ function viewVisita(obraId, visitaId) {
     h("div", { class: "row" },
       h("div", null, h("label", { class: "lbl", for: "v_fecha" }, "Fecha"), vf("fecha", h("input", { type: "date", id: "v_fecha", value: v.fecha || "", disabled: ro }))),
       h("div", null, h("label", { class: "lbl", for: "v_horario" }, "Horario"), vf("horario", h("input", { type: "text", id: "v_horario", value: v.horario || "", placeholder: "9.30h – 11.30h", disabled: ro })))),
-    h("label", { class: "lbl", for: "v_asistentes" }, "Asistentes"),
-    vf("asistentes", h("textarea", { id: "v_asistentes", placeholder: "Nombre – rol, uno por línea", disabled: ro, value: v.asistentes || "" })),
+    h("span", { class: "lbl" }, "Asistentes"),
+    h("div", { id: "asisList" }),
+    h("label", { class: "lbl sub", for: "v_asistentes" }, "Otros asistentes"),
+    vf("asistentes", h("textarea", { id: "v_asistentes", class: "corto", placeholder: "Quien no esté en la lista: nombre – cargo, uno por línea", disabled: ro, value: v.asistentes || "" })),
     h("div", { class: "lblrow" }, h("span", { class: "lbl" }, "Estado general de la obra"), ro ? null : micBtn("estado")),
     h("div", { class: "live", dataset: { live: "estado" } }),
     vf("estado", h("textarea", { id: "v_estado", placeholder: "Resumen del estado en el momento de la visita", disabled: ro, value: v.estado || "", dataset: { field: "estado" } }))));
@@ -516,7 +566,7 @@ function viewVisita(obraId, visitaId) {
 
   const acta = h("div", { class: "card", id: "actaCard" },
     h("span", { class: "lbl", style: "margin-top:0" }, "Asuntos tratados en obra"),
-    h("p", { class: "hint", style: "margin-top:0" }, "Así quedará cada apartado del acta. Si lo dejas vacío, se usan los apuntes tal cual." + (CFG.IA_ACTIVA ? " “Redactar con IA” convierte los apuntes en texto de acta para que lo revises." : "")),
+    h("p", { class: "hint", style: "margin-top:0" }, "Cada fase es un asunto del acta, con su descripción, deficiencia, subsanación y nota. Si dejas la descripción vacía, se usan los apuntes tal cual; lo demás que quede vacío saldrá en blanco para completarlo en Word." + (CFG.IA_ACTIVA ? " “Redactar con IA” convierte los apuntes en texto de acta para que lo revises." : "")),
     h("div", { id: "actaFases" }),
     h("div", { class: "row", style: "margin-top:14px" },
       !ro && CFG.IA_ACTIVA ? h("button", { class: "btn btn-secondary", id: "btnRedactar", onclick: redactarIA }, "Redactar con IA") : null,
@@ -590,7 +640,34 @@ function syncVisitaFields() {
   });
   if (!("fase_activa" in S.visitaQueue)) S.faseLocal = undefined;
   renderFases();
+  renderAsistentes();
   renderActaFases();
+}
+
+function idsAsistentes(v) {
+  const enCola = S.visitaQueue.asistentes_ids;
+  return new Set(Array.isArray(enCola) ? enCola : Array.isArray(v?.asistentes_ids) ? v.asistentes_ids : []);
+}
+function renderAsistentes() {
+  const box = document.getElementById("asisList");
+  if (!box) return;
+  const o = curObra(), v = curVisita();
+  if (!o || !v) return;
+  const lista = personasDe(o), sel = idsAsistentes(v);
+  if (!lista.length) {
+    box.replaceChildren(h("p", { class: "hint", style: "margin:0" }, "Añade las personas de la obra (con NIF y nº de colegiado) en ",
+      S.readOnly ? "los datos de la obra" : h("a", { href: `#obra-${o.id}-editar` }, "Editar datos de la obra"), " y aquí solo tendrás que marcar quién asiste."));
+    return;
+  }
+  box.replaceChildren(...lista.map(p => {
+    const cb = h("input", { type: "checkbox", checked: sel.has(p.id), disabled: S.readOnly || S.sinFase2 });
+    cb.addEventListener("change", () => {
+      const s = idsAsistentes(curVisita());
+      if (cb.checked) s.add(p.id); else s.delete(p.id);
+      queueVisita({ asistentes_ids: [...s] });
+    });
+    return h("label", { class: "asis" }, cb, h("span", null, h("span", { class: "an", text: p.nombre || "(sin nombre)" }), h("small", { text: (p.roles || []).map(k => ROL_CORTO[k]).filter(Boolean).join(" · ") })));
+  }), ...(S.sinFase2 ? [h("p", { class: "hint" }, "Pendiente de actualizar la base de datos: de momento escribe los asistentes abajo.")] : []));
 }
 
 /* guardado de la visita: cambios agrupados, una escritura a la vez */
@@ -610,9 +687,16 @@ async function flushVisita() {
     if (Object.keys(patch).length) await q(S.sb.from("visitas").update(patch).eq("id", visitaId));
     const v = S.visitas.get(visitaId); if (v) Object.assign(v, patch);
     setSaveState("Guardado");
-  } catch {
-    S.visitaQueue = { ...patch, ...S.visitaQueue };
-    setSaveState("No guardado", true); toast("No se guardaron los cambios. Se reintentará con el próximo cambio.", true);
+  } catch (e) {
+    if (sinColumnaNueva(e) && "asistentes_ids" in patch) {
+      delete patch.asistentes_ids; delete S.visitaQueue.asistentes_ids;
+      S.visitaQueue = { ...patch, ...S.visitaQueue };
+      avisarBD();
+      setSaveState(Object.keys(S.visitaQueue).length ? "Sin guardar" : "No guardado", !Object.keys(S.visitaQueue).length);
+    } else {
+      S.visitaQueue = { ...patch, ...S.visitaQueue };
+      setSaveState("No guardado", true); toast("No se guardaron los cambios. Se reintentará con el próximo cambio.", true);
+    }
   } finally {
     S.visitaFlying = false;
     if (Object.keys(S.visitaQueue).length && !document.getElementById("saveState")?.classList.contains("err")) S.visitaT = setTimeout(flushVisita, 300);
@@ -965,16 +1049,27 @@ function renderActaFases() {
   const focused = document.activeElement?.dataset?.acta;
   const existing = new Map([...box.querySelectorAll("textarea[data-acta]")].map(t => [t.dataset.acta, t]));
   box.replaceChildren(...grupos.map(([fase, list], i) => {
-    let ta = existing.get(fase);
-    if (!ta) {
-      ta = h("textarea", { dataset: { acta: fase, field: "acta:" + fase }, disabled: S.readOnly, placeholder: list.map(a => "· " + (a.nota || "(foto/audio)")).join("\n") });
-      ta.addEventListener("input", () => { const cur = { ...(curVisita()?.redaccion || {}), ...(S.visitaQueue.redaccion || {}) }; cur[fase] = ta.value; queueVisita({ redaccion: cur }); });
-    }
-    if (focused !== fase && !("redaccion" in S.visitaQueue)) ta.value = red[fase] || "";
+    const r = redFase(red, fase);
+    // "Otros" va en el acta como lista, sin deficiencia/subsanación/nota
+    const campos = (esOtros(fase) ? CAMPOS_ASUNTO.slice(0, 1) : CAMPOS_ASUNTO).map(([campo, etiqueta]) => {
+      const key = fase + "\u0001" + campo, fkey = `acta:${fase}:${campo}`;
+      let ta = existing.get(key);
+      if (!ta) {
+        ta = h("textarea", { class: campo === "descripcion" ? null : "corto", dataset: { acta: key, field: fkey }, disabled: S.readOnly, "aria-label": `${etiqueta} · ${fase}`,
+          placeholder: campo === "descripcion" ? list.map(a => "· " + (a.nota || "(foto/audio)")).join("\n") : "Opcional. Si lo dejas vacío, queda en blanco para completarlo en Word." });
+        ta.addEventListener("input", () => {
+          const cur = { ...(curVisita()?.redaccion || {}), ...(S.visitaQueue.redaccion || {}) };
+          cur[fase] = { ...redFase(cur, fase), [campo]: ta.value };
+          queueVisita({ redaccion: cur });
+        });
+      }
+      if (focused !== key && !("redaccion" in S.visitaQueue)) ta.value = r[campo] || "";
+      return [h("div", { class: "lblrow" }, h("span", { class: "lbl sub" }, etiqueta), S.readOnly ? null : micBtn(fkey)), h("div", { class: "live", dataset: { live: fkey } }), ta];
+    });
     const nf = list.reduce((s, a) => s + (a.fotos || []).length, 0);
     return h("div", { class: "fase-acta" },
-      h("div", { class: "fh" }, `${i + 1}. ${fase}`, h("small", null, `${list.length} apunte${list.length === 1 ? "" : "s"}${nf ? ` · ${nf} foto${nf === 1 ? "" : "s"}` : ""}`), S.readOnly ? null : h("span", { style: "margin-left:auto" }, micBtn("acta:" + fase))),
-      h("div", { class: "live", dataset: { live: "acta:" + fase } }), ta);
+      h("div", { class: "fh" }, `${i + 1}. ${fase}`, h("small", null, `${list.length} apunte${list.length === 1 ? "" : "s"}${nf ? ` · ${nf} foto${nf === 1 ? "" : "s"}` : ""}`)),
+      campos);
   }));
   syncMics();
 }
@@ -993,9 +1088,9 @@ async function redactarIA() {
     if (!res || typeof res !== "object") throw { code: "invalid_json" };
     const cur = { ...(v.redaccion || {}), ...(S.visitaQueue.redaccion || {}) };
     let n = 0;
-    for (const [fase] of grupos) if (typeof res[fase] === "string" && res[fase].trim()) { cur[fase] = res[fase].trim(); n++; }
+    for (const [fase] of grupos) if (typeof res[fase] === "string" && res[fase].trim()) { cur[fase] = { ...redFase(cur, fase), descripcion: res[fase].trim() }; n++; }
     queueVisita({ redaccion: cur }); flushVisita();
-    document.querySelectorAll("textarea[data-acta]").forEach(t => { if (cur[t.dataset.acta] != null) t.value = cur[t.dataset.acta]; });
+    document.querySelectorAll("textarea[data-acta]").forEach(t => { const [f, c] = t.dataset.acta.split("\u0001"); const val = redFase(cur, f)[c]; if (val != null) t.value = val; });
     toast(n ? "Acta redactada. Revísala antes de descargarla." : "No se pudo redactar ningún apartado.", !n);
   } catch (e) {
     toast(e?.code === "not_granted" ? "Tu usuario no puede usar la redacción con IA." : e?.code === "rate_limited" ? "Demasiadas peticiones. Espera un momento." : e?.code === "sin_clave" ? "La redacción con IA no está configurada todavía." : "No se pudo redactar el acta. Inténtalo de nuevo.", true);
@@ -1003,21 +1098,24 @@ async function redactarIA() {
   btn.disabled = false; btn.textContent = "Redactar con IA";
 }
 
-function textoFase(fase, list, red) {
-  if (red[fase]?.trim()) return red[fase].trim();
-  return list.filter(a => a.nota).map((a, i) => `${i + 1}. ${a.nota}`).join("\n");
-}
-
 function textoActa() {
   const o = curObra(), v = curVisita();
+  const vv = { ...v, ...S.visitaQueue };
   const red = { ...(v.redaccion || {}), ...(S.visitaQueue.redaccion || {}) };
-  const L = ["ACTA DE VISITA DE OBRA", "nos arquitectura", ""];
-  OBRA_FIELDS.forEach(([k, l]) => { if (o[k]) L.push(`${l}: ${o[k]}`); });
-  L.push("", `Fecha: ${fmtFecha(v.fecha)}${v.horario ? "   Horario: " + v.horario : ""}`);
-  if (v.asistentes) L.push("", "ASISTENTES", v.asistentes);
-  if (v.estado) L.push("", "ESTADO GENERAL DE LA OBRA", v.estado);
-  L.push("", "ASUNTOS TRATADOS EN OBRA");
-  apuntesPorFase().forEach(([fase, list], i) => { L.push("", `${i + 1}. ${fase.toUpperCase()}`, textoFase(fase, list, red)); });
+  const linea = (r) => [r.label && r.label + ":", r.nombre, r.nif && "NIF: " + r.nif, r.col && "COL: " + r.col].filter(Boolean).join(" ");
+  const L = ["ACTA DE VISITA DE OBRA", "nos arquitectura", "", `Fecha: ${fmtFecha(vv.fecha)}${vv.horario ? "   Horario: " + vv.horario : ""}`, "", "DATOS DE LA OBRA"];
+  [["Obras en curso", o.nombre], ["Emplazamiento", o.emplazamiento], ["Licencia de obra", o.licencia]].forEach(([l, x]) => { if (x) L.push(`${l}: ${x}`); });
+  ROLES.forEach(([l, k]) => personasRol(o, k).forEach(p => L.push(linea({ ...p, label: l }))));
+  const as = asistentesModelo(o, vv);
+  const filas = [...as.obra, ...as.df, ...as.otros].filter(r => r.nombre);
+  if (filas.length) L.push("", "ASISTENTES", ...filas.map(linea));
+  if (vv.estado) L.push("", "DESCRIPCIÓN DEL ESTADO DE LA OBRA", vv.estado);
+  L.push("", "ASUNTOS TRATADOS DURANTE LA VISITA DE OBRA");
+  apuntesPorFase().forEach(([fase, list]) => {
+    const m = faseModelo(fase, list, red);
+    L.push("", fase.toUpperCase(), ...m.cuerpo);
+    [["DEFICIENCIA", "deficiencia"], ["SUBSANACIÓN", "subsanacion"], ["NOTA", "nota"]].forEach(([l, k]) => { if (m[k].length) L.push(`${l}: ${m[k].join("\n")}`); });
+  });
   return L.join("\n");
 }
 
@@ -1054,8 +1152,11 @@ const ROLES_OBRA = [["Promotor", "promotor"], ["Proyectista", "proyectista"], ["
 const ROLES_DF = [["Director de la obra", "director_obra"], ["Director de la ejecución de la obra", "director_ejecucion"], ["Coordinador de SyS en fase de ejecución", "coordinador_sys"]];
 const sinAcentos = (s) => String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 
-// "Nombre Apellido NIF: 12345678-A COL: 123 (COACV)" → { nombre, nif, col }. Una persona por línea (o separadas por ;).
-function personas(txt) {
+const ROLES = [...ROLES_OBRA, ...ROLES_DF];
+const ROL_CORTO = { promotor: "Promotor", proyectista: "Proyectista", constructor_obra: "Constructor", jefe_obra: "Jefe de obra", director_obra: "Director de obra", director_ejecucion: "Director de ejecución", coordinador_sys: "Coordinador SyS" };
+
+// Texto antiguo "Nombre Apellido NIF: 12345678-A COL: 123 (COACV)" → { nombre, nif, col }. Una persona por línea o separadas por ";".
+function parsePersonas(txt) {
   return String(txt || "").split(/\r?\n|;|\s\/\s/).map(s => s.trim()).filter(Boolean).map(l => {
     const nif = /\bNIF\.?\s*:?\s*([0-9A-Z][0-9A-Z.\-]{4,14})/i.exec(l)?.[1] || "";
     const col = /\bCOL\.?\s*:?\s*(.+?)(?=\s+NIF\b|$)/i.exec(l)?.[1]?.trim() || "";
@@ -1063,34 +1164,61 @@ function personas(txt) {
     return { nombre, nif, col };
   });
 }
-function filasRol(label, lista) {
-  return lista.length ? lista.map((p, i) => ({ label: i ? "" : label, ...p })) : [{ label, nombre: "", nif: "", col: "" }];
+function idPersona(nombre) { return "p-" + sinAcentos(nombre).replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60); }
+// Personas de la obra: la lista guardada; en obras anteriores a la lista, las que salen de los textos de cada rol
+// (con un id fijo derivado del nombre, para poder marcarlas como asistentes).
+function personasDe(o) {
+  if (Array.isArray(o?.personas) && o.personas.length) return o.personas;
+  const mapa = new Map();
+  for (const [, k] of ROLES) for (const p of parsePersonas(o?.[k])) {
+    if (!p.nombre && !p.nif && !p.col) continue;
+    const id = idPersona(p.nombre || p.nif || p.col), ya = mapa.get(id);
+    if (ya) { if (!ya.roles.includes(k)) ya.roles.push(k); ya.nif ||= p.nif; ya.col ||= p.col; }
+    else mapa.set(id, { id, nombre: p.nombre, nif: p.nif, col: p.col, roles: [k] });
+  }
+  return [...mapa.values()];
 }
+function personasRol(o, k) { return personasDe(o).filter(p => (p.roles || []).includes(k)); }
+function textoRol(lista, k) { return lista.filter(p => (p.roles || []).includes(k)).map(p => [p.nombre, p.nif && "NIF: " + p.nif, p.col && "COL: " + p.col].filter(Boolean).join(" ")).join("; "); }
+function filasRol(label, lista) {
+  return lista.length ? lista.map((p, i) => ({ nombre: p.nombre, nif: p.nif, col: p.col, label: i ? "" : label })) : [{ label, nombre: "", nif: "", col: "" }];
+}
+// Asistentes: las personas marcadas en la visita y, en visitas antiguas, las que aparecen por su nombre en el texto.
 function asistentesModelo(o, v) {
+  const lista = personasDe(o);
+  const ids = new Set(Array.isArray(v.asistentes_ids) ? v.asistentes_ids : []);
   const lineas = String(v.asistentes || "").split(/\r?\n/).map(s => s.trim()).filter(Boolean);
   const usadas = new Set();
-  const de = (k) => personas(o[k]).filter(p => {
-    if (!p.nombre) return false;
+  for (const p of lista) {
+    if (!p.nombre) continue;
     const i = lineas.findIndex(l => sinAcentos(l).includes(sinAcentos(p.nombre)));
-    if (i < 0) return false;
-    usadas.add(i); return true;
-  });
+    if (i >= 0) { ids.add(p.id); usadas.add(i); }
+  }
+  const presentes = lista.filter(p => ids.has(p.id));
+  const de = (k) => presentes.filter(p => (p.roles || []).includes(k));
   const obra = ROLES_OBRA.flatMap(([l, k]) => filasRol(l, de(k)));
   const df = ROLES_DF.flatMap(([l, k]) => filasRol(l, de(k)));
-  const otros = lineas.filter((_, i) => !usadas.has(i)).map((l, i) => ({ label: i ? "" : "Otros asistentes", nombre: l, nif: "", col: "" }));
+  const otros = [...presentes.filter(p => !(p.roles || []).length), ...lineas.filter((_, i) => !usadas.has(i)).map(l => ({ nombre: l, nif: "", col: "" }))]
+    .map((p, i) => ({ nombre: p.nombre, nif: p.nif || "", col: p.col || "", label: i ? "" : "Otros asistentes" }));
   return { obra, df, otros };
 }
-// Texto de una fase: la redacción si existe; si no, un párrafo por apunte.
-// Las líneas que empiezan por "Deficiencia:", "Subsanación:" o "Nota:" van a su apartado.
+// Apartados de cada asunto (fase). En visitas antiguas la redacción es un texto: cuenta como descripción.
+const CAMPOS_ASUNTO = [["descripcion", "Descripción"], ["deficiencia", "Deficiencia"], ["subsanacion", "Subsanación"], ["nota", "Nota"]];
+function redFase(red, fase) { const r = red?.[fase]; return !r ? {} : typeof r === "string" ? { descripcion: r } : r; }
+function tieneTexto(r) { return typeof r === "string" ? !!r.trim() : !!r && typeof r === "object" && Object.values(r).some(t => typeof t === "string" && t.trim()); }
+// Si la descripción está vacía se usan los apuntes. Las líneas que empiezan por "Deficiencia:", "Subsanación:" o "Nota:"
+// van a su apartado, salvo que ese apartado se haya escrito aparte.
 function faseModelo(fase, list, red) {
-  const base = red[fase]?.trim() ? red[fase].trim().split(/\r?\n/) : list.filter(a => a.nota?.trim()).flatMap(a => a.nota.trim().split(/\r?\n/));
+  const r = redFase(red, fase);
+  const base = r.descripcion?.trim() ? r.descripcion.trim().split(/\r?\n/) : list.filter(a => a.nota?.trim()).flatMap(a => a.nota.trim().split(/\r?\n/));
   const m = { cuerpo: [], deficiencia: [], subsanacion: [], nota: [] };
   for (const raw of base) {
     const l = raw.trim();
-    const r = /^(?:\d+\.\s*)?(deficiencia|subsanaci[oó]n|nota)\s*[:.\-–]\s*(.*)$/i.exec(l);
-    if (r) m[sinAcentos(r[1])].push(r[2]);
+    const x = /^(?:\d+\.\s*)?(deficiencia|subsanaci[oó]n|nota)\s*[:.\-–]\s*(.*)$/i.exec(l);
+    if (x) m[sinAcentos(x[1])].push(x[2]);
     else if (l) m.cuerpo.push(l);
   }
+  for (const k of ["deficiencia", "subsanacion", "nota"]) if (typeof r[k] === "string" && r[k].trim()) m[k] = r[k].trim().split(/\r?\n/).map(t => t.trim()).filter(Boolean);
   return m;
 }
 function lugarDe(o) { return /\b\d{5}\s+([^,\n(]+)/.exec(o.emplazamiento || "")?.[1]?.trim() || ""; }
@@ -1197,9 +1325,9 @@ async function construirPdf(o = curObra(), v = curVisita(), lista = apuntesOrden
   fila({ label: "Emplazamiento", nombre: o.emplazamiento });
   fila({ label: "Licencia de obra", nombre: o.licencia });
   hueco();
-  ROLES_OBRA.forEach(([l, k], i) => { filas(filasRol(l, personas(o[k])), "R"); if (i === 1) hueco(); });
+  ROLES_OBRA.forEach(([l, k], i) => { filas(filasRol(l, personasRol(o, k)), "R"); if (i === 1) hueco(); });
   subtitulo("Dirección facultativa");
-  ROLES_DF.forEach(([l, k]) => filas(filasRol(l, personas(o[k])), "L"));
+  ROLES_DF.forEach(([l, k]) => filas(filasRol(l, personasRol(o, k)), "L"));
 
   const asis = asistentesModelo(o, v);
   titulo("Asistentes", 10, 1.5);
@@ -1246,14 +1374,14 @@ async function construirPdf(o = curObra(), v = curVisita(), lista = apuntesOrden
     const m = faseModelo(otros[0], otros[1], red);
     [...m.cuerpo, ...m.deficiencia, ...m.subsanacion, ...m.nota].forEach(p => {
       const vi = /^[-·•–]\s*/.test(p);
-      if (vi || !red[otros[0]]?.trim()) { ensure(lhDe(FS)); fuente("L", FS, TXT); doc.text("-", ML + 1.5, y + lhDe(FS) * 0.75); parrafo([{ t: p.replace(/^[-·•–]\s*/, "") }], { indent: 6, after: 1 }); }
+      if (vi || !redFase(red, otros[0]).descripcion?.trim()) { ensure(lhDe(FS)); fuente("L", FS, TXT); doc.text("-", ML + 1.5, y + lhDe(FS) * 0.75); parrafo([{ t: p.replace(/^[-·•–]\s*/, "") }], { indent: 6, after: 1 }); }
       else parrafo([{ t: p }]);
     });
     await fotosFase(otros[1]);
   }
 
   // Firmas
-  const nombres = (k) => personas(o[k]).map(p => p.nombre).filter(Boolean);
+  const nombres = (k) => personasRol(o, k).map(p => p.nombre).filter(Boolean);
   y += 14; ensure(75);
   const firma = (label, ns, cx) => {
     fuente("L", FS, OSC);
@@ -1330,11 +1458,11 @@ async function construirDocx(o = curObra(), v = curVisita(), lista = apuntesOrde
     titulo("Datos de la obra", 0),
     tabla([{ label: "Obras en curso", nombre: o.nombre }, { label: "Emplazamiento", nombre: o.emplazamiento }, { label: "Licencia de obra", nombre: o.licencia }]),
     vacio(),
-    tabla(ROLES_OBRA.slice(0, 2).flatMap(([l, k]) => filasRol(l, personas(o[k])))),
+    tabla(ROLES_OBRA.slice(0, 2).flatMap(([l, k]) => filasRol(l, personasRol(o, k)))),
     vacio(60),
-    tabla(ROLES_OBRA.slice(2).flatMap(([l, k]) => filasRol(l, personas(o[k])))),
+    tabla(ROLES_OBRA.slice(2).flatMap(([l, k]) => filasRol(l, personasRol(o, k)))),
     subtitulo("Dirección facultativa"),
-    tabla(ROLES_DF.flatMap(([l, k]) => filasRol(l, personas(o[k]))), "L")
+    tabla(ROLES_DF.flatMap(([l, k]) => filasRol(l, personasRol(o, k))), "L")
   ];
   const asis = asistentesModelo(o, v);
   hijos.push(titulo("Asistentes", 480), tabla(asis.obra), subtitulo("Dirección facultativa"), tabla(asis.df, "L"));
@@ -1380,12 +1508,12 @@ async function construirDocx(o = curObra(), v = curVisita(), lista = apuntesOrde
   if (otros) {
     const m = faseModelo(otros[0], otros[1], red);
     const items = [...m.cuerpo, ...m.deficiencia, ...m.subsanacion, ...m.nota];
-    items.forEach(p => { if (/^[-·•–]\s*/.test(p) || !red[otros[0]]?.trim()) hijos.push(vineta(p.replace(/^[-·•–]\s*/, ""))); else hijos.push(P([L(p)], { after: 140 })); });
+    items.forEach(p => { if (/^[-·•–]\s*/.test(p) || !redFase(red, otros[0]).descripcion?.trim()) hijos.push(vineta(p.replace(/^[-·•–]\s*/, ""))); else hijos.push(P([L(p)], { after: 140 })); });
     await fotosFase(otros[1]);
   } else hijos.push(vineta(""));
 
   // Firmas
-  const nombres = (k) => personas(o[k]).map(p => p.nombre).filter(Boolean);
+  const nombres = (k) => personasRol(o, k).map(p => p.nombre).filter(Boolean);
   const firma = (label, ns, juntas) => new TableCell({ width: { size: 4819, type: WidthType.DXA }, children: [
     new Paragraph({ alignment: AlignmentType.CENTER, keepNext: juntas, spacing: { before: 1100, after: 0 }, children: [L(label, { color: OSC })] }),
     ...(ns.length ? ns : [""]).map(n => new Paragraph({ alignment: AlignmentType.CENTER, keepNext: juntas, spacing: { after: 0 }, children: [L(n, { color: GRIS })] }))
@@ -1594,17 +1722,19 @@ async function importarZip(file, btn, estado) {
     const obra = { id: obraId, fases: Array.isArray(d.fases) && d.fases.length ? d.fases : [...DEFAULT_FASES] };
     OBRA_FIELDS.forEach(([k]) => { const legacy = Object.keys(LEGACY_KEYS).find(x => LEGACY_KEYS[x] === k); const val = d[k] ?? (legacy ? d[legacy] : ""); obra[k] = typeof val === "string" ? val : ""; });
     if (!obra.nombre) obra.nombre = "Obra importada";
+    if (Array.isArray(d.personas)) obra.personas = d.personas.filter(p => p && typeof p === "object").map(p => ({ id: String(p.id || uuid()), nombre: String(p.nombre || ""), nif: String(p.nif || ""), col: String(p.col || ""), roles: Array.isArray(p.roles) ? p.roles.filter(k => ROLES.some(([, r]) => r === k)) : [] }));
     if (d.archivadaEn || d.archivada_en) obra.archivada_en = null;
-    await q(S.sb.from("obras").insert(obra));
+    await escribir(x => S.sb.from("obras").insert(x), obra);
     const visitas = d.visitas || [];
     for (let i = 0; i < visitas.length; i++) {
       const v = visitas[i];
       const visitaId = uuid();
-      await q(S.sb.from("visitas").insert({
+      await escribir(x => S.sb.from("visitas").insert(x), {
         id: visitaId, obra_id: obraId, fecha: /^\d{4}-\d{2}-\d{2}/.test(v.fecha || "") ? v.fecha.slice(0, 10) : isoHoy(),
         horario: v.horario || "", asistentes: v.asistentes || "", estado: v.estado || "",
-        fase_activa: v.faseActiva || v.fase_activa || obra.fases[0], redaccion: v.redaccion && typeof v.redaccion === "object" ? v.redaccion : {}
-      }));
+        fase_activa: v.faseActiva || v.fase_activa || obra.fases[0], redaccion: v.redaccion && typeof v.redaccion === "object" ? v.redaccion : {},
+        asistentes_ids: Array.isArray(v.asistentes_ids) ? v.asistentes_ids.map(String) : []
+      });
       const aps = v.apuntes || [];
       for (let j = 0; j < aps.length; j++) {
         const a = aps[j];

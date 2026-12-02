@@ -161,6 +161,19 @@ begin
 end $$;
 
 
+-- ---------- fase 2: personas de la obra y asistentes de cada visita (igual que supabase/fase2.sql) ----------
+alter table public.obras add column if not exists personas jsonb not null default '[]'::jsonb;
+alter table public.visitas add column if not exists asistentes_ids jsonb not null default '[]'::jsonb;
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conname = 'obras_personas_lista') then
+    alter table public.obras add constraint obras_personas_lista check (jsonb_typeof(personas) = 'array');
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'visitas_asistentes_lista') then
+    alter table public.visitas add constraint visitas_asistentes_lista check (jsonb_typeof(asistentes_ids) = 'array');
+  end if;
+end $$;
+
 -- ---------- permisos de acceso a la API (algunos proyectos nuevos no los dan por defecto) ----------
 -- (Lo mismo que supabase/permisos.sql; necesario en proyectos creados desde finales de 2026.)
 grant usage on schema public to anon, authenticated, service_role;
