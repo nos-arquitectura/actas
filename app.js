@@ -1245,6 +1245,41 @@ const TXT_LUGAR_FECHA = `En ${XXX} a ${XXX}.`;
 function esOtros(fase) { return sinAcentos(fase).trim() === "otros"; }
 const TXT_DILIGENCIA = "Para hacer constar que el Promotor queda enterado del contenido de la presente Acta y da su conformidad.";
 
+/* Fotos: filas a la misma altura que ocupan el ancho, sin recortar.
+   En cada fila caben 1, 2 o 3 fotos: se elige la cantidad cuya altura queda más cerca de la ideal
+   (las verticales tienden a ir de tres en tres y las horizontales de dos en dos). */
+function filasFotos(proporciones, ancho, hueco, alto, maxN = 3) {
+  const n = proporciones.length;
+  const fila = (i, k) => {
+    const suma = proporciones.slice(i, i + k).reduce((x, y) => x + y, 0);
+    const hh = (ancho - hueco * (k - 1)) / suma;
+    // Coste: lo lejos que queda de la altura ideal (las filas demasiado altas se limitan, pero penalizan)
+    return { k, hh, coste: Math.abs(Math.log(hh / alto)) * (hh > alto * 1.2 ? 1.5 : 1) };
+  };
+  // Reparto óptimo de todas las fotos (no fila a fila), para no dejar una foto suelta al final
+  const mejor = Array(n + 1).fill(null); mejor[n] = { total: 0 };
+  for (let i = n - 1; i >= 0; i--) {
+    for (let k = 1; k <= maxN && i + k <= n; k++) {
+      const f = fila(i, k), total = f.coste + mejor[i + k].total;
+      if (!mejor[i] || total < mejor[i].total) mejor[i] = { total, f };
+    }
+  }
+  const filas = [];
+  for (let i = 0; i < n; i += mejor[i].f.k) {
+    const { k, hh: h0 } = mejor[i].f;
+    const hh = Math.min(h0, alto * 1.2); // una fila que quedaría muy alta se limita y se centra
+    const anchos = proporciones.slice(i, i + k).map(x => x * hh);
+    filas.push({ desde: i, hasta: i + k, alto: hh, anchos, total: anchos.reduce((x, y) => x + y, 0) + hueco * (k - 1) });
+  }
+  return filas;
+}
+async function fotosDe(list) {
+  const out = [];
+  for (const f of list.flatMap(a => a.fotos || [])) { const im = await imgData(f); if (im && im.w && im.h) out.push(im); }
+  return out;
+}
+const FOTO_ALTO = 62, FOTO_HUECO = 3; // mm
+
 /* PDF */
 function loadJsPDF() { return loadScript("vendor/jspdf.umd.min.js", () => window.jspdf); }
 async function imgData(f) {
@@ -1362,31 +1397,37 @@ async function construirPdf(o = curObra(), v = curVisita(), lista = apuntesOrden
   doc.addPage(); y = TOP + 6;
   titulo("Asuntos tratados durante la visita de obra", 0, 6);
   const grupos = apuntesPorFase(o, lista);
-  const fotosFase = async (list) => {
-    const colW = (CW - 6) / 2; let col = 0, rowH = 0;
-    for (const f of list.flatMap(a => a.fotos || [])) {
-      const im = await imgData(f);
-      if (!im) continue;
-      let w = colW, hh = colW * im.h / im.w; if (hh > 70) { hh = 70; w = hh * im.w / im.h; }
-      if (col === 0) { ensure(hh + 4); rowH = 0; }
-      else if (y + hh > BOTTOM) { y += rowH + 4; col = 0; ensure(hh + 4); rowH = 0; }
-      doc.addImage(im.data, "JPEG", ML + col * (colW + 6) + (colW - w) / 2, y, w, hh);
-      rowH = Math.max(rowH, hh);
-      col++; if (col === 2) { y += rowH + 4; col = 0; }
+  const filasDe = (ims) => filasFotos(ims.map(im => im.w / im.h), CW, FOTO_HUECO, FOTO_ALTO);
+  const fotosFase = (ims) => {
+    if (!ims.length) return;
+    y += 1;
+    for (const fila of filasDe(ims)) {
+      ensure(fila.alto + FOTO_HUECO);
+      let x = ML + (CW - fila.total) / 2;
+      ims.slice(fila.desde, fila.hasta).forEach((im, j) => { doc.addImage(im.data, "JPEG", x, y, fila.anchos[j], fila.alto); x += fila.anchos[j] + FOTO_HUECO; });
+      y += fila.alto + FOTO_HUECO;
     }
-    if (col) y += rowH + 4;
+    y += 2;
   };
   const etiqueta = (lab, vals, color = TXT, labColor = OSC) => parrafo([{ t: lab + ":", f: "R", color: labColor }, { t: vals.join("\n"), color }]);
   let otros = null;
   for (const [fase, list] of grupos) {
     if (esOtros(fase)) { otros = [fase, list]; continue; }
     const m = faseModelo(fase, list, red);
+    const ims = await fotosDe(list);
+    // Que el título y el texto no queden en una página y las fotos en la siguiente
+    if (ims.length) {
+      fuente("L", FS, TXT);
+      const lineas = [...m.cuerpo, "DEFICIENCIA: " + m.deficiencia.join(" "), "SUBSANACIÓN: " + m.subsanacion.join(" "), "NOTA: " + m.nota.join(" ")].reduce((n, t) => n + doc.splitTextToSize(t, CW).length, 0);
+      const alto = 4 + lhDe(8.5) * 4 + lineas * lhDe(FS) + (m.cuerpo.length + 3) * 2.4 + filasDe(ims)[0].alto + 4;
+      if (alto < BOTTOM - TOP) ensure(alto);
+    }
     titulo(fase, 4, 2.5);
     m.cuerpo.forEach(p => parrafo([{ t: p }]));
     etiqueta("DEFICIENCIA", m.deficiencia);
     etiqueta("SUBSANACIÓN", m.subsanacion);
     etiqueta("NOTA", m.nota, GRIS, GRIS);
-    await fotosFase(list);
+    fotosFase(ims);
   }
   titulo("Otros", 6, 2.5);
   if (otros) {
@@ -1396,7 +1437,7 @@ async function construirPdf(o = curObra(), v = curVisita(), lista = apuntesOrden
       if (vi || !redFase(red, otros[0]).descripcion?.trim()) { ensure(lhDe(FS)); fuente("L", FS, TXT); doc.text("-", ML + 1.5, y + lhDe(FS) * 0.75); parrafo([{ t: p.replace(/^[-·•–]\s*/, "") }], { indent: 6, after: 1 }); }
       else parrafo([{ t: p }]);
     });
-    await fotosFase(otros[1]);
+    fotosFase(await fotosDe(otros[1]));
   }
 
   // Firmas
@@ -1492,35 +1533,43 @@ async function construirDocx(o = curObra(), v = curVisita(), lista = apuntesOrde
 
   // Asuntos tratados
   hijos.push(titulo("Asuntos tratados durante la visita de obra", 0, { pageBreak: true }));
+  // Una tabla sin bordes por fila de fotos, centrada; en Word se pueden mover o cambiar de tamaño
   const fotosFase = async (list) => {
-    const imgs = [];
-    for (const f of list.flatMap(a => a.fotos || [])) {
-      const im = await imgData(f);
-      if (!im) continue;
-      const bin = Uint8Array.from(atob(im.data.split(",")[1]), c => c.charCodeAt(0));
-      let w = 300, hh = Math.round(300 * im.h / im.w); if (hh > 260) { hh = 260; w = Math.round(260 * im.w / im.h); }
-      imgs.push(new ImageRun({ type: "jpg", data: bin, transformation: { width: w, height: hh } }));
+    const ims = Array.isArray(list) && list[0]?.data ? list : await fotosDe(list);
+    if (!ims.length) return;
+    const MM_PX = 96 / 25.4, MM_TW = 1440 / 25.4;
+    const ANCHO = 170 - 0.5; // un poco menos que el texto para que Word no lo desborde
+    for (const fila of filasFotos(ims.map(im => im.w / im.h), ANCHO, FOTO_HUECO, FOTO_ALTO)) {
+      const anchosTw = fila.anchos.map((w, j) => Math.round((w + (j ? FOTO_HUECO : 0)) * MM_TW));
+      hijos.push(new Table({
+        alignment: AlignmentType.CENTER, layout: TableLayoutType.FIXED, borders: sinBorde,
+        width: { size: anchosTw.reduce((a, b) => a + b, 0), type: WidthType.DXA }, columnWidths: anchosTw,
+        rows: [new TableRow({ cantSplit: true, children: ims.slice(fila.desde, fila.hasta).map((im, j) => new TableCell({
+          width: { size: anchosTw[j], type: WidthType.DXA },
+          margins: { left: j ? Math.round(FOTO_HUECO * MM_TW) : 0, right: 0, top: 0, bottom: 0 },
+          children: [new Paragraph({ spacing: { before: 0, after: 0 }, children: [new ImageRun({ type: "jpg", data: Uint8Array.from(atob(im.data.split(",")[1]), c => c.charCodeAt(0)),
+            transformation: { width: Math.round(fila.anchos[j] * MM_PX), height: Math.round(fila.alto * MM_PX) } })] })]
+        })) })]
+      }));
+      hijos.push(new Paragraph({ spacing: { before: 0, after: 0, line: 240 }, children: [new TextRun({ text: "", size: 8 })] }));
     }
-    if (!imgs.length) return;
-    const filas = [];
-    for (let k = 0; k < imgs.length; k += 2) filas.push(new TableRow({ cantSplit: true, children: [0, 1].map(j => new TableCell({ width: { size: 4819, type: WidthType.DXA }, children: [new Paragraph({ alignment: AlignmentType.CENTER, spacing: { before: 80, after: 80 }, children: imgs[k + j] ? [imgs[k + j]] : [] })] })) }));
-    hijos.push(new Table({ width: { size: 9638, type: WidthType.DXA }, columnWidths: [4819, 4819], layout: TableLayoutType.FIXED, borders: sinBorde, rows: filas }));
   };
-  const etiqueta = (lab, vals, gris) => {
+  const etiqueta = (lab, vals, gris, juntas) => {
     const runs = [R(lab + ":", gris ? { color: GRIS } : {}), L(" ", gris ? { color: GRIS } : {})];
     (vals.length ? vals : [""]).forEach((t, i) => { if (i) runs.push(new TextRun({ break: 1 })); runs.push(L(t, gris ? { color: GRIS } : {})); });
-    hijos.push(P(runs, { after: 140 }));
+    hijos.push(P(runs, { after: 140, keepNext: juntas }));
   };
   let otros = null;
   for (const [fase, list] of apuntesPorFase(o, lista)) {
     if (esOtros(fase)) { otros = [fase, list]; continue; }
     const m = faseModelo(fase, list, red);
+    const ims = await fotosDe(list), juntas = ims.length > 0; // el texto se mantiene con la primera fila de fotos
     hijos.push(titulo(fase, 360));
-    (m.cuerpo.length ? m.cuerpo : [""]).forEach(p => hijos.push(P([L(p)], { after: 140 })));
-    etiqueta("DEFICIENCIA", m.deficiencia);
-    etiqueta("SUBSANACIÓN", m.subsanacion);
-    etiqueta("NOTA", m.nota, true);
-    await fotosFase(list);
+    (m.cuerpo.length ? m.cuerpo : [""]).forEach(p => hijos.push(P([L(p)], { after: 140, keepNext: juntas })));
+    etiqueta("DEFICIENCIA", m.deficiencia, false, juntas);
+    etiqueta("SUBSANACIÓN", m.subsanacion, false, juntas);
+    etiqueta("NOTA", m.nota, true, juntas);
+    await fotosFase(ims);
   }
   hijos.push(titulo("Otros", 480));
   const vineta = (t) => P([L("-\t" + t)], { after: 40, indent: { left: 340, hanging: 340 } });

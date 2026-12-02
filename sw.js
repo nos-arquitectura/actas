@@ -1,5 +1,5 @@
 // Guarda la "carcasa" de la app para que abra rápido. Los datos siempre se piden a Supabase.
-const CACHE = "nos-actas-v12";
+const CACHE = "nos-actas-v13";
 const SHELL = ["./", "index.html", "app.css", "app.js", "config.js", "manifest.webmanifest", "icons/icon-192.png", "logo.png", "fonts/figtree-400.woff2", "fonts/figtree-500.woff2", "fonts/figtree-700.woff2", "logo-doc.png", "vendor/supabase.min.js", "vendor/jspdf.umd.min.js", "vendor/jszip.min.js"];
 self.addEventListener("install", (e) => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener("activate", (e) => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
