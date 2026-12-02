@@ -1,0 +1,55 @@
+# Actas de Visita de Obra · nos arquitectura
+
+Aplicación web instalable (PWA) para tomar apuntes en las visitas de obra y generar el acta en PDF.
+Los datos, fotos y audios se guardan en Supabase; la web se publica gratis con GitHub Pages.
+
+## Qué hace
+
+- Obras con sus agentes (promotor, constructor, dirección facultativa, coordinador de SyS).
+- Visitas con fecha, horario, asistentes y estado general.
+- Apuntes por fase con texto, fotos (se convierten a JPEG, también HEIC de iPhone) y audio (grabado en la app o elegido del móvil).
+- Dictado por voz (Chrome, Edge, Safari; no Firefox).
+- Acta en PDF con fotos y firmas, copia de texto y CSV.
+- Redactar con IA (opcional, ver abajo).
+- Finalizar obra: descarga un ZIP con actas, fotos, audios y datos, y después permite borrarla.
+- Importar obra desde ZIP: sirve para pasar obras del portal anterior (artefacto de Claude) o restaurar una archivada.
+- Acceso solo con usuario y contraseña, por invitación. Los cambios de los compañeros aparecen en tiempo real.
+
+## Puesta en marcha (una sola vez)
+
+1. **Supabase**: crear el proyecto y ejecutar `supabase/schema.sql` (SQL Editor > New query > pegar > Run).
+2. **Desactivar altas públicas**: Authentication > Sign In / Providers > desactivar "Allow new users to sign up".
+3. **URLs de acceso**: Authentication > URL Configuration > *Site URL* = `https://rickmarce.github.io/nos-actas/` y añadir esa misma dirección en *Redirect URLs*.
+4. **Conectar la web**: en `config.js`, poner la *Project URL* y la clave *anon / publishable* (Project Settings > API). Ambas son públicas por diseño; la seguridad la ponen el inicio de sesión y las reglas RLS.
+5. **Primer usuario**: Authentication > Users > Invite user con tu correo. Al abrir el enlace del correo, eliges nombre y contraseña.
+   Después, en SQL Editor: `update miembros set rol = 'admin' where email = 'tu@correo';`
+6. **Compañeros**: invitarlos igual (Invite user). Roles: `miembro` (crea y edita, por defecto), `lector` (solo ve), `admin`.
+
+## Instalar en el móvil
+
+- iPhone (Safari): Compartir > Añadir a pantalla de inicio.
+- Android (Chrome): menú ⋮ > Instalar aplicación.
+
+## Redactar con IA (opcional, de pago por uso)
+
+1. Crear una clave en console.anthropic.com.
+2. Supabase > Edge Functions > Secrets: `ANTHROPIC_API_KEY` = la clave.
+3. Desplegar `supabase/functions/redactar`.
+4. En `config.js`, `IA_ACTIVA: true`.
+
+## Límites del plan gratuito de Supabase
+
+- 500 MB de base de datos y 1 GB de archivos (≈ 2.000 fotos de 500 KB). Usa "Finalizar obra" para liberar espacio.
+- El proyecto se pausa tras 7 días sin uso; se reactiva desde el panel de Supabase.
+- Sin copias de seguridad automáticas descargables: el ZIP de "Finalizar obra" es la copia.
+
+## Archivos
+
+| Archivo | Para qué |
+|---|---|
+| `index.html`, `app.css`, `app.js` | La aplicación |
+| `config.js` | Conexión con Supabase |
+| `manifest.webmanifest`, `sw.js`, `icons/` | Instalación como app |
+| `vendor/` | Librerías (Supabase, jsPDF, JSZip, heic2any) |
+| `supabase/schema.sql` | Tablas, permisos y almacenamiento |
+| `supabase/functions/redactar/` | Función de IA |
