@@ -32,6 +32,7 @@ const S = {
   obras: new Map(), visitas: new Map(), apuntes: new Map(), apuntesLoaded: false,
   visitasDe: null, apuntesDe: null,
   urls: new Map(), urlsT: new Map(),
+  salida: new Map(), pendArch: new Set(), descartados: new Set(), borradosLocal: new Set(),
   route: { view: "obras" },
   pendFotos: [], pendAudios: [],
   editing: null,
@@ -41,6 +42,7 @@ const S = {
   archivadas: {}
 };
 
+if (location.hostname === "app.test") window.__S = S; // solo en las pruebas automáticas
 /* ---------- utilidades ---------- */
 const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === "x" ? r : (r & 3 | 8)).toString(16); }));
 const isoHoy = () => new Date().toLocaleDateString("sv");
@@ -135,35 +137,224 @@ async function init() {
     if (ev === "SIGNED_OUT") { S.me = null; S.loaded = false; S.obras = new Map(); render(); }
     else if (session && session.user.id !== antes) setTimeout(arrancarDatos, 0);
   });
-  const { data } = await S.sb.auth.getSession();
+  const { data, error: errSesion } = await S.sb.auth.getSession();
   S.session = data.session;
+  // Sin conexión y con la sesión caducada: se entra con la sesión guardada en el móvil (solo para trabajar sin red);
+  // al volver la conexión se renueva.
+  if (!S.session) { const u = sesionGuardada(); if (u && (!navigator.onLine || errSesion)) { S.session = { user: u }; S.sesionOffline = true; } }
+  try { navigator.storage?.persist?.(); } catch {}
   if (/access_token|error_description/.test(location.hash)) history.replaceState(null, "", location.pathname + location.search);
   if (authError) toast(decodeURIComponent(authError.replace(/\+/g, " ")), true);
   if (S.session) await arrancarDatos(); else render();
+}
+
+function sesionGuardada() {
+  try { const k = `sb-${new URL(CFG.SUPABASE_URL).hostname.split(".")[0]}-auth-token`; const t = JSON.parse(localStorage.getItem(k) || "null"); return t?.user?.id ? t.user : null; } catch { return null; }
 }
 
 let arrancando = false;
 async function arrancarDatos() {
   if (arrancando || !S.session) return;
   arrancando = true;
+  await cargarLocal();
   try {
+    if (S.sesionOffline) throw new TypeError("Failed to fetch (sin conexión)");
     const miembros = await q(S.sb.from("miembros").select("user_id,nombre,rol"));
     miembros.forEach(m => { S.names[m.user_id] = m.nombre || ""; });
     S.me = miembros.find(m => m.user_id === S.session.user.id) || null;
     if (!S.me) { S.loadError = "Tu usuario no está dado de alta en el equipo. Pide a quien administra la aplicación que te invite."; render(); return; }
     S.readOnly = S.me.rol === "lector";
+    cacheGuardar({ me: S.me, names: S.names });
     await cargarObras();
     await cargarEstudio();
-    S.loaded = true; S.loadError = null;
+    S.loaded = true; S.loadError = null; S.sinRedInicio = false;
     suscribirCambios();
-    enviarPendientes();
+    enviarPendientes(); subidor();
     render();
   } catch (e) {
     console.error(e);
-    const det = [e?.code, e?.message].filter(Boolean).join(" · ");
-    S.loadError = "No se pudieron cargar las obras. Comprueba la conexión y vuelve a abrir la aplicación." + (det ? ` (Detalle: ${det})` : "");
-    render();
+    // Sin conexión: se abre con lo último que se vio en este móvil, y se puede seguir trabajando
+    const c = cacheLeer();
+    if (esErrorRed(e) && c.me?.user_id === S.session.user.id && c.obras) {
+      S.me = c.me; S.names = c.names || {}; S.readOnly = S.me.rol === "lector";
+      S.obras = new Map(c.obras.map(o => [o.id, o])); S.estudio = c.estudio || [];
+      S.loaded = true; S.loadError = null; S.sinRedInicio = true; S.sinRed = true;
+      actualizarSync(); render();
+    } else {
+      const det = [e?.code, e?.message].filter(Boolean).join(" · ");
+      S.loadError = "No se pudieron cargar las obras. Comprueba la conexión y vuelve a abrir la aplicación." + (det ? ` (Detalle: ${det})` : "");
+      render();
+    }
   } finally { arrancando = false; }
+}
+// Al volver la conexión: si se entró sin red, se renueva la sesión y se cargan los datos al día
+async function alVolverRed() {
+  if (alVolverRed.on) return;
+  alVolverRed.on = true;
+  try { await alVolverRed2(); } finally { alVolverRed.on = false; }
+}
+// Si se abrió sin conexión, se comprueba cada 30 s si ya hay (el aviso "online" del móvil no siempre llega)
+setInterval(() => { if (S.sinRedInicio || S.sesionOffline) alVolverRed(); }, 30000);
+async function alVolverRed2() {
+  if (S.sinRedInicio || S.sesionOffline) {
+    // ¿hay red de verdad? (petición mínima sin sesión)
+    try { const r = await fetch(CFG.SUPABASE_URL + "/auth/v1/health", { headers: { apikey: CFG.SUPABASE_ANON_KEY }, cache: "no-store" }); if (!r.ok && r.status >= 500) return; } catch { return; }
+  }
+  S.sinRed = false;
+  if (S.sesionOffline) {
+    const { data } = await S.sb.auth.getSession().catch(() => ({ data: {} }));
+    if (!data?.session) { actualizarSync(); return; }
+    S.session = data.session; S.sesionOffline = false;
+  }
+  if (S.sinRedInicio) { S.loaded = false; await arrancarDatos(); }
+  else { refrescar("obras"); refrescar("visitas"); refrescar("apuntes"); }
+  flushVisita(); enviarPendientes(); subidor();
+}
+
+/* ---------- copia de lo último visto (para abrir la app sin conexión) ---------- */
+const CACHE_KEY = "nos_cache";
+function cacheLeer() { try { return JSON.parse(localStorage.getItem(CACHE_KEY) || "{}") || {}; } catch { return {}; } }
+function cacheGuardar(cambios) {
+  try { localStorage.setItem(CACHE_KEY, JSON.stringify({ ...cacheLeer(), ...cambios })); }
+  catch { try { localStorage.setItem(CACHE_KEY, JSON.stringify({ me: S.me, names: S.names, ...cambios, apuntes: {} })); } catch {} }
+}
+function cacheEn(campo, id, rows, max = 40) {
+  const c = cacheLeer(); const m = c[campo] || {};
+  delete m[id]; m[id] = rows; // el último visto, al final
+  const ks = Object.keys(m); ks.slice(0, Math.max(0, ks.length - max)).forEach(k => delete m[k]);
+  cacheGuardar({ [campo]: m });
+}
+
+/* ---------- guardado en el móvil (para trabajar sin cobertura) ----------
+   "archivos": fotos y audios aún sin subir { path, blob, type }.
+   "salida": visitas y apuntes aún sin enviar { id, tabla, row, ver, insertado, borrar, creado }.
+   Todo se guarda primero en el móvil y se sube solo, en orden, en cuanto hay conexión. */
+let idbP;
+function idb() {
+  idbP ||= new Promise((res, rej) => {
+    if (!window.indexedDB) { rej(new Error("sin indexedDB")); return; }
+    const rq = indexedDB.open("nos-actas", 1);
+    rq.onupgradeneeded = () => { const d = rq.result; d.createObjectStore("archivos", { keyPath: "path" }); d.createObjectStore("salida", { keyPath: "id" }); };
+    rq.onsuccess = () => res(rq.result); rq.onerror = () => rej(rq.error);
+  });
+  return idbP;
+}
+async function idbOp(store, modo, fn) {
+  const d = await idb();
+  return new Promise((res, rej) => {
+    const tx = d.transaction(store, modo), rq = fn(tx.objectStore(store));
+    tx.oncomplete = () => res(rq?.result); tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error);
+  });
+}
+const idbGet = (st, k) => idbOp(st, "readonly", o => o.get(k));
+const idbPut = (st, v) => idbOp(st, "readwrite", o => o.put(v));
+const idbDel = (st, k) => idbOp(st, "readwrite", o => o.delete(k));
+async function cargarLocal() {
+  if (S.localCargado) return;
+  S.localCargado = true;
+  try {
+    (await idbOp("salida", "readonly", o => o.getAll())).forEach(r => S.salida.set(r.id, r));
+    (await idbOp("archivos", "readonly", o => o.getAllKeys())).forEach(k => S.pendArch.add(k));
+  } catch {}
+  actualizarSync();
+}
+const esErrorRed = (e) => !navigator.onLine || e instanceof TypeError || /fetch|network|load failed|timed? ?out|offline|conexi/i.test(String(e?.message || e || ""));
+
+// Foto o audio nuevo: se guarda en el móvil y se sube en segundo plano. Si este navegador no deja guardar, se sube directamente.
+async function guardarArchivoLocal(blob, type, ext, obraId = S.route.obraId, visitaId = S.route.visitaId) {
+  const path = `${obraId}/${visitaId}/${uuid()}.${ext}`;
+  try { await idbPut("archivos", { path, blob, type, creado: Date.now() }); }
+  catch { return await subir(blob, type, ext, obraId, visitaId); }
+  S.pendArch.add(path); actualizarSync(); setTimeout(subidor, 50);
+  return { path, localUrl: URL.createObjectURL(blob) };
+}
+// Foto o audio que ya no se usa: se quita del móvil y del servidor (y si se estaba subiendo, se borra al terminar)
+function descartarArchivo(f) {
+  const p = f?.path; if (!p) return;
+  S.descartados.add(p);
+  if (S.pendArch.has(p)) { S.pendArch.delete(p); idbDel("archivos", p).catch(() => {}); actualizarSync(); }
+  borrarAsset({ path: p });
+}
+// Alta o cambio de una visita o un apunte: a la cola del móvil y, si hay red, al momento
+async function ponerSalida(tabla, row, extra = {}) {
+  const prev = S.salida.get(row.id);
+  const rec = { id: row.id, tabla, creado: prev?.creado || Date.now(), insertado: prev ? prev.insertado : !!extra.insertado,
+    ver: (prev?.ver || 0) + 1, row: prev ? { ...prev.row, ...row } : row, borrar: [...(prev?.borrar || []), ...(extra.borrar || [])] };
+  S.salida.set(rec.id, rec);
+  try { await idbPut("salida", rec); } catch {}
+  actualizarSync(); setTimeout(subidor, 50);
+}
+async function quitarSalida(id) {
+  if (!S.salida.has(id)) return;
+  S.salida.delete(id); S.borradosLocal.add(id);
+  try { await idbDel("salida", id); } catch {}
+  actualizarSync();
+}
+// ¿Esta visita o apunte existe solo en el móvil (aún no ha llegado al servidor)?
+const soloLocal = (id) => { const r = S.salida.get(id); return !!r && !r.insertado; };
+
+let subiendo = false, subidorT;
+async function subidor() {
+  clearTimeout(subidorT);
+  if (subiendo || !S.session || S.sesionOffline || !S.sb) return;
+  subiendo = true; let sinRed = false, quedan = false, otraVuelta = false;
+  try {
+    // 1. Visitas y apuntes (el texto primero), en el orden en que se crearon
+    for (const rec of [...S.salida.values()].sort((a, b) => a.creado - b.creado)) {
+      try {
+        let insertado = rec.insertado;
+        if (!insertado) {
+          try { await escribir(d => S.sb.from(rec.tabla).insert(d), rec.row); insertado = true; }
+          catch (e) { if (e?.code !== "23505") throw e; } // ya estaba (se envió y se cortó la respuesta): se actualiza
+        }
+        if (!insertado || rec.insertado) { const { id, ...cambios } = rec.row; await escribir(d => S.sb.from(rec.tabla).update(d).eq("id", id), cambios); }
+        // Se borró en el móvil mientras se enviaba: se borra también en el servidor
+        if (S.borradosLocal.has(rec.id)) { await q(S.sb.from(rec.tabla).delete().eq("id", rec.id)); continue; }
+        (rec.borrar || []).forEach(p => descartarArchivo({ path: p }));
+        // Si no ha cambiado mientras se enviaba, sale de la cola; si ha cambiado, queda para enviar el cambio
+        const cur = await idbGet("salida", rec.id).catch(() => null);
+        const mem = S.salida.get(rec.id);
+        if ((mem || cur) && ((mem?.ver ?? cur?.ver) !== rec.ver)) {
+          const nuevo = { ...(mem || cur), insertado: true, borrar: [] };
+          S.salida.set(rec.id, nuevo); await idbPut("salida", nuevo).catch(() => {}); otraVuelta = true;
+        } else if (mem || cur) { S.salida.delete(rec.id); await idbDel("salida", rec.id).catch(() => {}); }
+      } catch (e) {
+        if (esErrorRed(e)) { sinRed = true; break; }
+        console.error("No se pudo enviar", rec.tabla, rec.id, e); quedan = true; // se reintentará
+      }
+    }
+    // 2. Fotos y audios
+    if (!sinRed) for (const path of [...S.pendArch]) {
+      const a = await idbGet("archivos", path).catch(() => null);
+      if (!a) { S.pendArch.delete(path); continue; }
+      const { error } = await S.sb.storage.from(BUCKET).upload(path, a.blob, { contentType: a.type, upsert: false });
+      if (error && !/exist|duplicate/i.test(error.message || "")) {
+        if (esErrorRed(error)) { sinRed = true; break; }
+        console.error("No se pudo subir", path, error); quedan = true; continue;
+      }
+      await idbDel("archivos", path).catch(() => {}); S.pendArch.delete(path);
+      if (S.descartados.has(path)) borrarAsset({ path });
+    }
+  } finally {
+    subiendo = false; S.sinRed = sinRed;
+    actualizarSync();
+    if (!sinRed && S.route.view === "visita" && document.getElementById("entries")) renderApuntes(); // quitar la marca "sin subir"
+    if (S.salida.size || S.pendArch.size) subidorT = setTimeout(subidor, sinRed || quedan ? 20000 : otraVuelta ? 300 : 3000);
+  }
+}
+// Aviso arriba con lo que está guardado en el móvil pendiente de subir
+function actualizarSync() {
+  const app = document.getElementById("app"); if (!app) return;
+  let bar = document.getElementById("syncBar");
+  if (!bar) { bar = h("div", { id: "syncBar", class: "syncbar", role: "status" }); app.before(bar); }
+  const na = [...S.salida.values()].length, nf = S.pendArch.size;
+  if (!na && !nf) { bar.hidden = true; return; }
+  const que = [na && `${na} cambio${na === 1 ? "" : "s"} de apuntes o visitas`, nf && `${nf} foto${nf === 1 ? "" : "s"} o audio${nf === 1 ? "" : "s"}`].filter(Boolean).join(" y ");
+  bar.hidden = false;
+  bar.classList.toggle("off", !!(S.sinRed || S.sesionOffline));
+  bar.textContent = S.sinRed || S.sesionOffline
+    ? `Sin conexión. Guardado en este móvil: ${que}. Se subirá solo al volver la cobertura; no borres los datos del navegador.`
+    : `Subiendo ${que}…`;
 }
 
 /* ---------- datos ---------- */
@@ -174,20 +365,42 @@ async function cargarObras() {
     const { visitas, ...rest } = o;
     return [o.id, { ...rest, nVisitas: fechas.length, ultimaVisita: fechas[fechas.length - 1] || "" }];
   }));
+  cacheGuardar({ obras: [...S.obras.values()] });
+}
+// Lo que solo está en el móvil (o tiene cambios sin enviar) se superpone a lo que llega del servidor
+function conLocal(tabla, rows, campo, id) {
+  const m = new Map(rows.map(r => [r.id, r]));
+  for (const rec of S.salida.values()) if (rec.tabla === tabla && (m.has(rec.id) || (!rec.insertado && rec.row[campo] === id))) m.set(rec.id, { ...(m.get(rec.id) || {}), ...rec.row });
+  for (const k of S.borradosLocal) m.delete(k);
+  return [...m.values()];
 }
 // Personas habituales del estudio (proyectistas…), guardadas en la base de datos para no publicar sus datos.
 // Si la tabla aún no existe (supabase/personas_estudio.sql sin ejecutar), simplemente no hay sugerencias.
 async function cargarEstudio() {
   try { S.estudio = (await q(S.sb.from("personas_estudio").select("*").order("orden", { ascending: true }))) || []; }
   catch { S.estudio = []; }
+  cacheGuardar({ estudio: S.estudio });
 }
 async function cargarVisitas(obraId) {
-  const rows = await q(S.sb.from("visitas").select("*, apuntes(count)").eq("obra_id", obraId).order("fecha", { ascending: false }).limit(500));
+  let rows;
+  try {
+    rows = (await q(S.sb.from("visitas").select("*, apuntes(count)").eq("obra_id", obraId).order("fecha", { ascending: false }).limit(500)))
+      .map(v => { const { apuntes, ...resto } = v; return { ...resto, nApuntes: apuntes?.[0]?.count || 0 }; });
+    cacheEn("visitas", obraId, rows);
+  } catch (e) { if (!esErrorRed(e)) throw e; rows = cacheLeer().visitas?.[obraId] || []; S.sinRed = true; actualizarSync(); } // sin red: lo último visto
   if (S.visitasDe !== obraId) return;
-  S.visitas = new Map(rows.map(v => [v.id, { ...v, nApuntes: v.apuntes?.[0]?.count || 0 }]));
+  rows = conLocal("visitas", rows, "obra_id", obraId).map(v => ({ ...v, nApuntes: v.nApuntes ?? 0 }));
+  // apuntes aún sin subir de cada visita
+  for (const rec of S.salida.values()) if (rec.tabla === "apuntes" && !rec.insertado) { const v = rows.find(x => x.id === rec.row.visita_id); if (v) v.nApuntes++; }
+  S.visitas = new Map(rows.map(v => [v.id, v]));
 }
 async function cargarApuntes(visitaId) {
-  const rows = await q(S.sb.from("apuntes").select("*").eq("visita_id", visitaId).order("ts", { ascending: true }).limit(1000));
+  let rows;
+  try {
+    rows = await q(S.sb.from("apuntes").select("*").eq("visita_id", visitaId).order("ts", { ascending: true }).limit(1000));
+    cacheEn("apuntes", visitaId, rows);
+  } catch (e) { if (!esErrorRed(e)) throw e; rows = cacheLeer().apuntes?.[visitaId] || []; S.sinRed = true; actualizarSync(); }
+  rows = conLocal("apuntes", rows, "visita_id", visitaId);
   await firmar(rows.flatMap(a => [...(a.fotos || []), ...audiosDe(a)]));
   if (S.apuntesDe !== visitaId) return;
   S.apuntes = new Map(rows.map(a => [a.id, a]));
@@ -199,7 +412,12 @@ async function cargarApuntes(visitaId) {
 const FIRMA_VIDA = 45 * 60 * 1000;
 const firmaVieja = (p) => !S.urls.has(p) || Date.now() - (S.urlsT.get(p) || 0) > FIRMA_VIDA;
 async function firmar(files) {
-  const paths = [...new Set(files.map(f => f?.path).filter(p => p && firmaVieja(p)))];
+  let paths = [...new Set(files.map(f => f?.path).filter(p => p && firmaVieja(p)))];
+  for (const p of paths.filter(x => S.pendArch.has(x))) {
+    const a = await idbGet("archivos", p).catch(() => null);
+    if (a) { S.urls.set(p, URL.createObjectURL(a.blob)); S.urlsT.set(p, Infinity); }
+  }
+  paths = paths.filter(p => firmaVieja(p));
   for (let i = 0; i < paths.length; i += 100) {
     const lote = paths.slice(i, i + 100);
     try {
@@ -234,7 +452,7 @@ function suscribirCambios() {
 }
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) { flushVisita(); return; }
-  if (S.loaded) { refrescar("obras"); refrescar("visitas"); refrescar("apuntes"); flushVisita(); enviarPendientes(); }
+  if (S.loaded) { refrescar("obras"); refrescar("visitas"); refrescar("apuntes"); flushVisita(); enviarPendientes(); subidor(); }
 });
 
 /* ---------- rutas ---------- */
@@ -263,8 +481,8 @@ window.addEventListener("hashchange", () => {
 });
 
 function discardPending(ctx) {
-  for (const f of ctx.pendFotos) if (f.path) borrarAsset(f);
-  ctx.pendAudios.forEach(au => au.path && borrarAsset(au));
+  ctx.pendFotos.forEach(descartarArchivo);
+  ctx.pendAudios.forEach(descartarArchivo);
   ctx.pendFotos = []; ctx.pendAudios = [];
 }
 
@@ -348,7 +566,14 @@ function topnav(title, backHash, right) {
     h("h1", { text: title }),
     h("span", { class: "st", id: "saveState" }, right || ""));
 }
-function salirBtn() { return h("button", { onclick: () => S.sb.auth.signOut() }, "Salir"); }
+function salirBtn() {
+  const b = h("button", null, "Salir");
+  b.addEventListener("click", () => {
+    if ((S.salida.size || S.pendArch.size) && !b.dataset.ok) { b.dataset.ok = "1"; b.textContent = "¿Salir?"; toast("Hay cosas sin subir en este móvil. No se pierden: se subirán al volver a entrar. Pulsa otra vez para salir.", true); return; }
+    S.sb.auth.signOut();
+  });
+  return b;
+}
 function setSaveState(txt, err) {
   const el = document.getElementById("saveState");
   if (el) { el.textContent = txt; el.classList.toggle("err", !!err); }
@@ -425,6 +650,7 @@ function viewNuevaClave() {
 function viewObras() {
   const out = [topnav("Mis obras", null, salirBtn())];
   if (S.readOnly) out.push(h("div", { class: "banner" }, "Tienes acceso de solo lectura. Para crear o editar, pide permiso a quien administra la aplicación."));
+  const aviso = avisoCopia(); if (aviso) { aviso.classList.add("copia"); out.push(aviso); }
   const obras = [...S.obras.values()].sort((a, b) => tsNum(b.updated_at) - tsNum(a.updated_at));
   if (!obras.length) out.push(h("div", { class: "empty" }, "Todavía no hay ninguna obra.", h("br"), S.readOnly ? "" : "Pulsa “+” para crear la primera, o importa una desde el portal anterior."));
   obras.forEach(o => out.push(h("a", { class: "obra-card", href: "#obra-" + o.id },
@@ -434,6 +660,7 @@ function viewObras() {
   if (!S.readOnly) {
     out.push(h("button", { class: "btn btn-secondary btn-block", style: "margin-top:20px", onclick: () => go("importar") }, "Importar obra desde el portal anterior (ZIP)"));
     out.push(h("button", { class: "fab", "aria-label": "Nueva obra", onclick: () => go("nueva-obra") }, "+"));
+    if (S.obras.size) { const c = copiaCard(); c.id = "copiaCard"; out.push(c); }
   }
   out.push(h("p", { class: "foot" }, S.me?.nombre ? `Has entrado como ${S.me.nombre} · ` : "",
     h("button", { class: "btn-link", style: "padding:0;font-size:inherit;text-decoration:underline", onclick: () => { S.needPassword = "cambio"; render(); } }, "Cambiar contraseña"),
@@ -504,7 +731,7 @@ function viewObraForm(obraId) {
     } catch { guardar.disabled = false; toast("No se pudo guardar la obra. Comprueba la conexión.", true); }
   } }, o ? "Guardar cambios" : "Crear obra");
   out.push(guardar);
-  if (o && esAdmin()) {
+  if (o && puedeBorrarObras()) {
     const del = h("button", { class: "btn btn-danger btn-block", style: "margin-top:10px" }, "Eliminar obra");
     armButton(del, "Eliminar obra", "Pulsa otra vez: se borran la obra y todas sus visitas", () => borrarObra(o.id, del, "Eliminar obra"));
     out.push(del);
@@ -518,18 +745,31 @@ async function archivosDe(filtroCol, id) {
   const rows = await q(S.sb.from("apuntes").select("fotos,audio").eq(filtroCol, id));
   return rows.flatMap(a => [...(a.fotos || []), ...audiosDe(a)].map(f => f?.path)).filter(Boolean);
 }
+// Lo pendiente de subir de una visita u obra que se elimina ya no sirve
+async function quitarLocalesDe(campo, id) {
+  for (const rec of [...S.salida.values()]) if (rec.tabla === "apuntes" && rec.row[campo] === id) {
+    [...(rec.row.fotos || []), ...audiosDe(rec.row)].forEach(descartarArchivo);
+    await quitarSalida(rec.id);
+  }
+  if (campo === "obra_id") for (const rec of [...S.salida.values()]) if (rec.tabla === "visitas" && rec.row.obra_id === id) await quitarSalida(rec.id);
+  const pref = campo === "obra_id" ? id + "/" : null;
+  for (const p of [...S.pendArch]) if (pref ? p.startsWith(pref) : p.split("/")[1] === id) descartarArchivo({ path: p });
+}
 async function borrarArchivos(paths) {
   for (let i = 0; i < paths.length; i += 100) { try { await S.sb.storage.from(BUCKET).remove(paths.slice(i, i + 100)); } catch {} }
 }
-const esAdmin = () => S.me?.rol === "admin";
+// Quién puede borrar obras: de momento todo el equipo (salvo lectores). Para limitarlo al administrador,
+// ejecutar supabase/solo-admin-borra-obras.sql y cambiar esto por S.me?.rol === "admin".
+const puedeBorrarObras = () => !S.readOnly;
 async function borrarObra(id, btn, label) {
   btn.disabled = true; btn.textContent = "Eliminando…";
   const volver = () => { btn.disabled = false; btn.textContent = label; };
   try {
     const paths = await archivosDe("obra_id", id);
     const hecho = await q(S.sb.from("obras").delete().eq("id", id).select("id"));
-    if (!hecho?.length) { volver(); toast("No se ha borrado: solo el administrador puede eliminar obras.", true); return; }
+    if (!hecho?.length) { volver(); toast("No se ha borrado: tu usuario no tiene permiso para eliminar obras.", true); return; }
     await borrarArchivos(paths);
+    await quitarLocalesDe("obra_id", id);
     S.obras.delete(id);
     toast("Obra eliminada"); go("");
   } catch { volver(); toast("No se pudo eliminar la obra. Comprueba la conexión.", true); }
@@ -560,11 +800,10 @@ function viewObraDetail(obraId) {
 
 async function nuevaVisita(o) {
   const id = uuid();
-  try {
-    await q(S.sb.from("visitas").insert({ id, obra_id: o.id, fecha: isoHoy(), horario: new Date().toTimeString().slice(0, 5).replace(":", ".") + "h – ", fase_activa: fasesDe(o)[0] }));
-    await cargarVisitas(o.id);
-    go(`visita-${o.id}-${id}`);
-  } catch { toast("No se pudo crear la visita.", true); }
+  const row = { id, obra_id: o.id, fecha: isoHoy(), horario: new Date().toTimeString().slice(0, 5).replace(":", ".") + "h – ", fase_activa: fasesDe(o)[0] };
+  await ponerSalida("visitas", row); // se crea aunque no haya cobertura
+  S.visitas.set(id, { ...row, asistentes: "", estado: "", redaccion: {}, asistentes_ids: [], creada: new Date().toISOString(), nApuntes: 0 });
+  go(`visita-${o.id}-${id}`);
 }
 
 /* ---------- vista: visita ---------- */
@@ -647,17 +886,20 @@ function viewVisita(obraId, visitaId) {
     armButton(del, "Eliminar visita", "Pulsa otra vez: se borran la visita y sus apuntes", async () => {
       del.disabled = true;
       try {
-        const paths = await archivosDe("visita_id", visitaId);
-        const hecho = await q(S.sb.from("visitas").delete().eq("id", visitaId).select("id"));
-        if (!hecho?.length) throw new Error("sin permiso");
-        await borrarArchivos(paths);
+        if (!soloLocal(visitaId)) {
+          const paths = await archivosDe("visita_id", visitaId);
+          const hecho = await q(S.sb.from("visitas").delete().eq("id", visitaId).select("id"));
+          if (!hecho?.length) throw new Error("sin permiso");
+          await borrarArchivos(paths);
+        }
+        await quitarLocalesDe("visita_id", visitaId); await quitarSalida(visitaId);
         S.visitas.delete(visitaId); cargarObras().catch(() => {});
         // Lo pendiente de esa visita (cambios sin enviar y apunte a medias) ya no sirve
         colaGuardar(visitaId, null); borrarBorrador(visitaId); S.borradorId = null;
         if (S.visitaQueueId === visitaId) { clearTimeout(S.visitaT); S.visitaQueue = {}; }
         discardPending(S);
         toast("Visita eliminada"); go("obra-" + obraId);
-      } catch { del.disabled = false; toast("No se pudo eliminar la visita.", true); }
+      } catch (e) { del.disabled = false; toast(esErrorRed(e) ? "Sin conexión: la visita se podrá eliminar cuando vuelva la cobertura." : "No se pudo eliminar la visita.", true); }
     });
     root.append(del);
   }
@@ -776,8 +1018,9 @@ async function flushVisita() {
   const v = S.visitas.get(id); if (v) Object.assign(v, patch); // se ve ya en pantalla; si falla, sigue en la cola
   let fallo = false;
   try {
-    await escribir(d => S.sb.from("visitas").update(d).eq("id", id), patch);
-    if (mio()) setSaveState(Object.keys(S.visitaQueue).length ? "Sin guardar" : "Guardado");
+    if (soloLocal(id)) await ponerSalida("visitas", { id, ...patch }); // aún no está en el servidor: va con ella
+    else await escribir(d => S.sb.from("visitas").update(d).eq("id", id), patch);
+    if (mio()) setSaveState(Object.keys(S.visitaQueue).length ? "Sin guardar" : soloLocal(id) ? "Guardado en el móvil" : "Guardado");
     if (S.avisoSinRed) { S.avisoSinRed = false; toast("Conexión recuperada: cambios guardados."); }
   } catch {
     fallo = true;
@@ -800,14 +1043,14 @@ async function enviarPendientes() {
     for (const [id, patch] of Object.entries(colaLeer())) {
       if (id === S.visitaQueueId) continue; // la visita abierta va por su propia cola
       if (!patch || !Object.keys(patch).length) { colaGuardar(id, null); continue; }
-      try { await escribir(d => S.sb.from("visitas").update(d).eq("id", id), patch); } catch { break; }
+      try { if (soloLocal(id)) await ponerSalida("visitas", { id, ...patch }); else await escribir(d => S.sb.from("visitas").update(d).eq("id", id), patch); } catch { break; }
       colaGuardar(id, null);
       const v = S.visitas.get(id); if (v) Object.assign(v, patch);
     }
   } finally { enviarPendientes.on = false; }
 }
 window.addEventListener("pagehide", flushVisita);
-window.addEventListener("online", () => { flushVisita(); enviarPendientes(); });
+window.addEventListener("online", () => { alVolverRed(); });
 
 /* ---------- apuntes ---------- */
 function apuntesOrden() { return [...S.apuntes.values()].sort((a, b) => tsNum(a.ts) - tsNum(b.ts)); }
@@ -830,7 +1073,9 @@ function renderApuntes() {
 function entryEl(a) {
   const autor = a.autor_id && S.names[a.autor_id];
   const el = h("div", { class: "entry", dataset: { entry: a.id } },
-    h("div", { class: "entry-top" }, h("span", { class: "badge", text: a.fase || "Otros" }), h("span", { class: "time" }, fmtHora(a.ts), autor ? " · " + autor : "")),
+    h("div", { class: "entry-top" }, h("span", { class: "badge", text: a.fase || "Otros" }),
+      S.salida.has(a.id) || [...(a.fotos || []), ...audiosDe(a)].some(f => S.pendArch.has(f?.path)) ? h("span", { class: "tag pend", text: "En el móvil, sin subir" }) : null,
+      h("span", { class: "time" }, fmtHora(a.ts), autor ? " · " + autor : "")),
     ...(() => { const pt = partesNota(a.nota); return [pt.descripcion ? h("p", { text: pt.descripcion }) : null,
       ...EXTRA_APUNTE.filter(([k]) => pt[k]).map(([k, et]) => h("p", { class: "extra" + (k === "nota" ? " gris" : "") }, h("b", { text: et.toUpperCase() + ": " }), pt[k]))]; })(),
     (a.fotos || []).length ? h("div", { class: "thumbs" }, a.fotos.map(f => h("button", { type: "button", class: "thumb", onclick: () => lightbox(src(f)), "aria-label": "Ver foto" }, h("img", { src: src(f), alt: "Foto del apunte", loading: "lazy" })))) : null,
@@ -895,23 +1140,22 @@ function editarApunte(a, el) {
   };
   save.addEventListener("click", async () => {
     if (S.rec?.ctx === ctx) { toast("Para la grabación antes de guardar.", true); return; }
-    if (ctx.pendFotos.some(f => f.busy) || ctx.pendAudios.some(au => au.busy)) { toast("Espera a que terminen de subirse los adjuntos.", true); return; }
+    if (ctx.pendFotos.some(f => f.busy) || ctx.pendAudios.some(au => au.busy)) { toast("Espera a que terminen de prepararse las fotos y audios.", true); return; }
     const nuevaNota = unirNota({ descripcion: ta.value, ...extras.valores() });
     const fotos = [...ctx.fotosGuardadas, ...ctx.pendFotos.map(({ path }) => ({ path }))];
     const audios = [...ctx.audiosGuardados, ...ctx.pendAudios.map(audioParaGuardar)];
     const audio = audios.length ? audios : null;
     if (!nuevaNota && !fotos.length && !audios.length) { toast("El apunte se quedaría vacío. Si no lo quieres, usa Eliminar.", true); return; }
     save.disabled = true;
-    try {
-      await q(S.sb.from("apuntes").update({ nota: nuevaNota, fase: sel.value, fotos, audio }).eq("id", a.id));
-      // Ya guardado: ahora sí se borran los archivos que se han quitado o sustituido
-      const siguen = new Set([...fotos, ...audios].map(f => f.path).filter(Boolean));
-      [...(a.fotos || []), ...audiosDe(a)].filter(f => f?.path && !siguen.has(f.path)).forEach(borrarAsset);
-      ctx.pendFotos.forEach(urlLocal); ctx.pendAudios.forEach(urlLocal);
-      Object.assign(a, { nota: nuevaNota, fase: sel.value, fotos, audio });
-      ctx.pendFotos = []; ctx.pendAudios = []; // ya forman parte del apunte: que no se borren al cerrar
-      close();
-    } catch { save.disabled = false; toast("No se pudo guardar el apunte.", true); }
+    // Los archivos quitados se borran cuando el cambio ya está guardado en el servidor
+    const siguen = new Set([...fotos, ...audios].map(f => f.path).filter(Boolean));
+    const quitar = [...(a.fotos || []), ...audiosDe(a)].map(f => f?.path).filter(p => p && !siguen.has(p));
+    // Al móvil primero y de ahí al servidor (sirve también sin cobertura)
+    await ponerSalida("apuntes", { id: a.id, nota: nuevaNota, fase: sel.value, fotos, audio }, { insertado: !S.salida.has(a.id), borrar: quitar });
+    ctx.pendFotos.forEach(urlLocal); ctx.pendAudios.forEach(urlLocal);
+    Object.assign(a, { nota: nuevaNota, fase: sel.value, fotos, audio });
+    ctx.pendFotos = []; ctx.pendAudios = []; // ya forman parte del apunte: que no se borren al cerrar
+    close();
   });
   cancel.addEventListener("click", () => { discardPending(ctx); close(); });
   el.replaceChildren(h("div", { class: "lblrow", style: "margin-top:0" }, sel, micBtn(key)), h("div", { class: "live", dataset: { live: key } }), ta, extras.el,
@@ -932,10 +1176,14 @@ function editarApunte(a, el) {
 
 async function borrarApunte(a) {
   try {
-    await q(S.sb.from("apuntes").delete().eq("id", a.id));
-    [...(a.fotos || []), ...audiosDe(a)].forEach(borrarAsset);
+    if (!soloLocal(a.id)) {
+      const hecho = await q(S.sb.from("apuntes").delete().eq("id", a.id).select("id"));
+      if (!hecho?.length && !S.salida.has(a.id)) throw new Error("no borrado");
+    }
+    await quitarSalida(a.id);
+    [...(a.fotos || []), ...audiosDe(a)].forEach(descartarArchivo);
     S.apuntes.delete(a.id); renderApuntes();
-  } catch { toast("No se pudo eliminar el apunte.", true); }
+  } catch (e) { toast(esErrorRed(e) ? "Sin conexión: el apunte se podrá eliminar cuando vuelva la cobertura." : "No se pudo eliminar el apunte.", true); }
 }
 
 /* Apartados de un apunte. Se guardan en el propio texto del apunte, una línea por apartado:
@@ -986,7 +1234,7 @@ async function addApunte() {
   const nota = document.getElementById("notaInput");
   const texto = unirNota({ descripcion: nota.value, ...(extrasNuevo?.valores() || {}) });
   if (S.rec) { toast("Para la grabación antes de añadir el apunte.", true); return; }
-  if (S.pendFotos.some(f => f.busy) || S.pendAudios.some(au => au.busy)) { toast("Espera a que terminen de subirse los adjuntos.", true); return; }
+  if (S.pendFotos.some(f => f.busy) || S.pendAudios.some(au => au.busy)) { toast("Espera a que terminen de prepararse las fotos y audios.", true); return; }
   if (!texto && !S.pendFotos.length && !S.pendAudios.length) { toast("Añade texto, foto o audio.", true); return; }
   const btn = document.getElementById("addBtn"); btn.disabled = true;
   if (S.dictKey === "nota" || S.dictKey?.startsWith("nota:")) pararDictado();
@@ -997,13 +1245,12 @@ async function addApunte() {
     fotos: S.pendFotos.map(({ path }) => ({ path })),
     audio: S.pendAudios.length ? S.pendAudios.map(audioParaGuardar) : null
   };
-  try {
-    await q(S.sb.from("apuntes").insert(row));
-    S.pendFotos.forEach(urlLocal); S.pendAudios.forEach(urlLocal);
-    S.apuntes.set(row.id, { ...row, autor_id: S.me?.user_id });
-    nota.value = ""; S.pendFotos = []; S.pendAudios = []; nuevosExtras(); borrarBorrador(row.visita_id); renderPending(); renderApuntes();
-    toast("Apunte guardado");
-  } catch { toast("No se pudo guardar el apunte. Comprueba la conexión.", true); }
+  // Se guarda primero en el móvil (no se pierde aunque no haya cobertura) y se envía en cuanto se puede
+  await ponerSalida("apuntes", row);
+  S.pendFotos.forEach(urlLocal); S.pendAudios.forEach(urlLocal);
+  S.apuntes.set(row.id, { ...row, autor_id: S.me?.user_id });
+  nota.value = ""; S.pendFotos = []; S.pendAudios = []; nuevosExtras(); borrarBorrador(row.visita_id); renderPending(); renderApuntes();
+  toast(S.sinRed || !navigator.onLine ? "Apunte guardado en el móvil. Se subirá solo al volver la cobertura." : "Apunte guardado");
   btn.disabled = false;
 }
 
@@ -1017,13 +1264,13 @@ function renderPending(ctx = S) {
     h("button", { class: "x", "aria-label": "Quitar foto", onclick: () => { ctx.fotosGuardadas = ctx.fotosGuardadas.filter(x => x !== f); renderPending(ctx); } }, "×")));
   const nuevas = ctx.pendFotos.map(f => f.busy
     ? h("div", { class: "thumb busy" }, f.busy)
-    : h("div", { class: "thumb" }, h("img", { src: src(f), alt: "Foto pendiente" }), h("button", { class: "x", "aria-label": "Quitar foto", onclick: () => { ctx.pendFotos = ctx.pendFotos.filter(x => x !== f); borrarAsset(f); renderPending(ctx); } }, "×")));
+    : h("div", { class: "thumb" }, h("img", { src: src(f), alt: "Foto pendiente" }), h("button", { class: "x", "aria-label": "Quitar foto", onclick: () => { ctx.pendFotos = ctx.pendFotos.filter(x => x !== f); descartarArchivo(f); renderPending(ctx); } }, "×")));
   if (guardadas.length || nuevas.length) kids.push(h("div", { class: "thumbs" }, guardadas, nuevas));
   (ctx.audiosGuardados || []).forEach(au => kids.push(h("div", { class: "pending-audio" }, audioEl(au),
     h("button", { class: "btn btn-secondary btn-sm", onclick: () => { ctx.audiosGuardados = ctx.audiosGuardados.filter(x => x !== au); renderPending(ctx); } }, "Quitar audio"))));
   ctx.pendAudios.forEach(au => kids.push(au.busy
     ? h("div", { class: "hint" }, au.busy)
-    : h("div", { class: "pending-audio" }, h("audio", { controls: true, src: src(au) }), h("button", { class: "btn btn-secondary btn-sm", onclick: () => { borrarAsset(au); ctx.pendAudios = ctx.pendAudios.filter(x => x !== au); renderPending(ctx); } }, "Quitar audio"))));
+    : h("div", { class: "pending-audio" }, h("audio", { controls: true, src: src(au) }), h("button", { class: "btn btn-secondary btn-sm", onclick: () => { descartarArchivo(au); ctx.pendAudios = ctx.pendAudios.filter(x => x !== au); renderPending(ctx); } }, "Quitar audio"))));
   box.replaceChildren(...kids);
   if (ctx === S) guardarBorrador();
 }
@@ -1079,15 +1326,29 @@ function errSubida(e, que) {
 }
 
 async function addFotos(files, ctx = S) {
+  const donde = { obraId: S.route.obraId, visitaId: S.route.visitaId, borrador: ctx === S ? S.borradorId : null };
   for (const file of [...(files || [])]) {
-    const item = { busy: "Subiendo…" };
+    const item = { busy: "Preparando…" };
     ctx.pendFotos.push(item); renderPending(ctx);
-    try { const { blob, type, ext } = await comprimir(file); Object.assign(item, await subir(blob, type, ext)); delete item.busy; }
+    try { const { blob, type, ext } = await comprimir(file); Object.assign(item, await guardarArchivoLocal(blob, type, ext, donde.obraId, donde.visitaId)); delete item.busy; }
     catch (e) { ctx.pendFotos = ctx.pendFotos.filter(x => x !== item); toast(errSubida(e, "la foto"), true); }
-    // Si mientras se subía se canceló la edición o se salió de la visita, la foto no se usará: se borra
-    if (item.path && (ctx.cerrado || !ctx.pendFotos.includes(item))) borrarAsset(item);
+    colocarAdjunto(item, ctx, donde, "fotos");
     renderPending(ctx);
   }
+}
+// Adjunto listo después de salir de la visita o de cerrar la edición
+function colocarAdjunto(item, ctx, donde, tipo) {
+  if (!item.path) return;
+  const lista = tipo === "fotos" ? "pendFotos" : "pendAudios";
+  urlLocal(item);
+  if (ctx.cerrado) { descartarArchivo(item); return; }       // edición cancelada: no se usará
+  if (ctx !== S || ctx[lista].includes(item)) return;          // sigue en su sitio
+  if (S.borradorId && S.borradorId === donde.borrador) { S[lista].push(item); return; } // se salió y se ha vuelto a la misma visita
+  if (!donde.borrador) { descartarArchivo(item); return; }
+  // Se salió de la visita mientras se preparaba: se queda en el apunte a medias de esa visita
+  const b = borradorLeer(donde.borrador) || { texto: "", extras: {}, fotos: [], audios: [] };
+  b[tipo] = [...(b[tipo] || []), tipo === "fotos" ? { path: item.path } : audioParaGuardar(item)];
+  try { localStorage.setItem(BORR_KEY(donde.borrador), JSON.stringify(b)); } catch {}
 }
 
 const AUDIO_MIMES = ["audio/mp4;codecs=mp4a.40.2", "audio/mp4", "audio/webm;codecs=opus", "audio/webm"];
@@ -1131,15 +1392,14 @@ function audiosDe(a) { return !a?.audio ? [] : Array.isArray(a.audio) ? a.audio.
 function audioParaGuardar(au) { return { path: au.path, nombre: au.nombre, formato: au.formato || "" }; }
 async function addAudio(file, yaListo, ctx = S) {
   if (!file) return;
+  const donde = { obraId: S.route.obraId, visitaId: S.route.visitaId, borrador: ctx === S ? S.borradorId : null };
   const item = { busy: "Preparando audio…", nombre: file.name || "Audio" };
   ctx.pendAudios.push(item); renderPending(ctx);
   try {
     const p = yaListo || await prepararAudio(file, (t, tot) => { item.busy = `Convirtiendo audio ${mmss(t)} / ${mmss(tot)}`; renderPending(ctx); });
-    item.busy = "Subiendo audio…"; renderPending(ctx);
-    Object.assign(item, await subir(p.blob, p.type, p.ext), { formato: p.formato }); delete item.busy;
+    Object.assign(item, await guardarArchivoLocal(p.blob, p.type, p.ext, donde.obraId, donde.visitaId), { formato: p.formato }); delete item.busy;
   } catch (e) { ctx.pendAudios = ctx.pendAudios.filter(x => x !== item); toast(errSubida(e, "el audio"), true); }
-  // Quitado o cancelado mientras se subía: no se usará
-  if (item.path && (ctx.cerrado || !ctx.pendAudios.includes(item))) borrarAsset(item);
+  colocarAdjunto(item, ctx, donde, "audios");
   renderPending(ctx);
 }
 
@@ -1186,7 +1446,9 @@ function borrarAsset(f) {
 }
 
 async function traerArchivo(f) {
-  if (f.localUrl) { const r = await fetch(f.localUrl); return r.blob(); }
+  const u = f.localUrl || (/^blob:/.test(S.urls.get(f.path) || "") ? S.urls.get(f.path) : null);
+  if (u) { try { return await (await fetch(u)).blob(); } catch {} }
+  if (S.pendArch.has(f.path)) { const a = await idbGet("archivos", f.path).catch(() => null); if (a) return a.blob; }
   const { data, error } = await S.sb.storage.from(BUCKET).download(f.path);
   if (error || !data) throw new Error("archivo");
   return data;
@@ -1882,7 +2144,7 @@ function finalizarCard(o) {
   const estado = h("div", { class: "hint", role: "status" });
   const ya = S.archivadas[o.id] || o.archivada_en;
   const zipBtn = h("button", { class: "btn btn-secondary btn-block", style: "margin-top:10px" }, "1. Descargar carpeta de la obra (ZIP)");
-  const admin = esAdmin();
+  const admin = puedeBorrarObras();
   const delBtn = h("button", { class: "btn btn-danger btn-block", style: "margin-top:10px", disabled: !ya || !admin }, "2. Borrar la obra de la aplicación");
   zipBtn.addEventListener("click", async () => {
     const r = await archivarObra(o, zipBtn, estado);
@@ -1899,7 +2161,7 @@ function finalizarCard(o) {
     h("span", { class: "lbl", style: "margin-top:0" }, "Finalizar obra"),
     h("p", { class: "hint", style: "margin-top:0" }, "Cuando la obra termine, descarga una carpeta comprimida con todas las actas en PDF, las fotos y audios de cada visita y los datos completos. Después puedes borrarla de la aplicación para liberar espacio."),
     o.archivada_en ? h("p", { class: "hint" }, "Carpeta descargada el " + new Date(o.archivada_en).toLocaleDateString("es-ES") + ".") : null,
-    zipBtn, estado, admin ? delBtn : h("p", { class: "hint" }, "Solo el administrador puede borrar la obra de la aplicación."));
+    zipBtn, estado, admin ? delBtn : h("p", { class: "hint" }, "Tu usuario no puede borrar obras."));
 }
 
 function loadZip() { return loadScript("vendor/jszip.min.js", () => window.JSZip); }
@@ -1911,7 +2173,19 @@ async function archivarObra(o, btn, estado) {
     set("Preparando…");
     await loadZip();
     const zip = new window.JSZip();
-    const raiz = zip.folder(limpio(o.nombre));
+    const fallos = await obraAlZip(zip.folder(limpio(o.nombre)), o, set);
+    const blob = await zip.generateAsync({ type: "blob" }, (m) => set(`Comprimiendo… ${Math.round(m.percent)} %`));
+    set("Guardando el archivo…");
+    await guardarArchivo(`obra_${limpio(o.nombre)}_${isoHoy()}.zip`, blob, "ZIP");
+    return { ok: true, fallos };
+  } catch {
+    set("No se pudo preparar la carpeta. Comprueba la conexión y vuelve a intentarlo.");
+    return null;
+  } finally { btn.disabled = false; }
+}
+
+// Carpeta de una obra: una subcarpeta por visita con el acta (PDF y Word), fotos y audios, y datos_obra.json para recuperarla
+async function obraAlZip(raiz, o, set) {
     const vs = (await q(S.sb.from("visitas").select("*").eq("obra_id", o.id))).sort((a, b) => (a.fecha || "").localeCompare(b.fecha || "") || tsNum(a.creada) - tsNum(b.creada));
     const datos = { ...o, visitas: [] };
     let fallos = 0;
@@ -1947,13 +2221,60 @@ async function archivarObra(o, btn, estado) {
       "Contenido:", "- Una carpeta por visita (fecha_visita) con el acta en PDF y en Word, las fotos y los audios.",
       "- Los nombres de fotos y audios indican el orden y la fase.", "- datos_obra.json: todos los datos de la obra, visitas y apuntes, por si hay que recuperarlos (se puede volver a importar en la aplicación)."
     ].join("\r\n"));
+    return fallos;
+}
+
+/* ---------- copia de seguridad de todas las obras ---------- */
+const COPIA_KEY = "nos_ultima_copia";
+const ultimaCopia = () => { try { return localStorage.getItem(COPIA_KEY) || ""; } catch { return ""; } };
+const diasDesde = (iso) => iso ? Math.floor((Date.now() - Date.parse(iso)) / 86400000) : Infinity;
+function copiaCard() {
+  const estado = h("div", { class: "hint", role: "status" });
+  const ult = ultimaCopia();
+  const btn = h("button", { class: "btn btn-secondary btn-block", style: "margin-top:10px" }, "Descargar copia de seguridad (todas las obras)");
+  btn.addEventListener("click", () => copiaSeguridad(btn, estado));
+  return h("div", { class: "card", style: "margin-top:24px" },
+    h("span", { class: "lbl", style: "margin-top:0" }, "Copia de seguridad"),
+    h("p", { class: "hint", style: "margin-top:0" }, "Un ZIP con todas las obras: actas en PDF y Word, fotos, audios y los datos para recuperarlas (con “Importar obra”). Hazla una vez al mes desde un ordenador y guárdala fuera de la aplicación (disco, nube del estudio…)."),
+    h("p", { class: "hint" }, ult ? `Última copia desde este dispositivo: ${new Date(ult).toLocaleDateString("es-ES")}.` : "Aún no se ha hecho ninguna copia desde este dispositivo."),
+    btn, estado);
+}
+// Aviso mensual: en el dispositivo donde se hacen las copias (o en un ordenador si aún no se ha hecho ninguna)
+function avisoCopia() {
+  if (S.readOnly || !S.obras.size) return null;
+  const ult = ultimaCopia(), movil = matchMedia("(pointer: coarse)").matches;
+  if (ult ? diasDesde(ult) < 30 : movil) return null;
+  return h("div", { class: "banner" }, ult ? `Han pasado ${diasDesde(ult)} días desde la última copia de seguridad. ` : "Todavía no se ha hecho ninguna copia de seguridad. ",
+    h("button", { class: "btn-link", style: "padding:0;font-size:inherit;text-decoration:underline", onclick: () => document.getElementById("copiaCard")?.scrollIntoView({ behavior: "smooth" }) }, "Hacerla ahora"));
+}
+async function copiaSeguridad(btn, estado) {
+  btn.disabled = true;
+  const set = (t) => { estado.textContent = t; };
+  try {
+    set("Preparando…");
+    await loadZip();
+    await cargarObras();
+    const zip = new window.JSZip();
+    const raiz = zip.folder(`copia_nos_actas_${isoHoy()}`);
+    const obras = [...S.obras.values()].sort((a, b) => (a.nombre || "").localeCompare(b.nombre || ""));
+    let fallos = 0; const usados = {};
+    for (let i = 0; i < obras.length; i++) {
+      const o = obras[i];
+      let nombre = limpio(o.nombre); usados[nombre] = (usados[nombre] || 0) + 1; if (usados[nombre] > 1) nombre += "_" + usados[nombre];
+      fallos += await obraAlZip(raiz.folder(nombre), o, (t) => set(`Obra ${i + 1} de ${obras.length} (${o.nombre || "sin nombre"}) · ${t}`));
+    }
+    raiz.file("LEEME.txt", [`Copia de seguridad de Actas de Visita de Obra · nos arquitectura, ${new Date().toLocaleString("es-ES")}.`, `${obras.length} obras, una carpeta por obra.`, "",
+      "Para recuperar: en la aplicación, “Importar obra desde el portal anterior (ZIP)” y elegir este archivo (se importan todas las obras)."].join("\r\n"));
     const blob = await zip.generateAsync({ type: "blob" }, (m) => set(`Comprimiendo… ${Math.round(m.percent)} %`));
     set("Guardando el archivo…");
-    await guardarArchivo(`obra_${limpio(o.nombre)}_${isoHoy()}.zip`, blob, "ZIP");
-    return { ok: true, fallos };
-  } catch {
-    set("No se pudo preparar la carpeta. Comprueba la conexión y vuelve a intentarlo.");
-    return null;
+    await guardarArchivo(`copia_nos_actas_${isoHoy()}.zip`, blob, "Copia de seguridad");
+    try { localStorage.setItem(COPIA_KEY, new Date().toISOString()); } catch {}
+    const pend = S.salida.size + S.pendArch.size;
+    set((fallos ? `Copia descargada, pero ${fallos} archivo${fallos === 1 ? "" : "s"} no se pudo incluir.` : `Copia descargada: ${obras.length} obra${obras.length === 1 ? "" : "s"}.`) + (pend ? " Ojo: en este dispositivo hay cosas sin subir que no van en la copia." : ""));
+    document.querySelector(".banner.copia")?.remove();
+  } catch (e) {
+    console.error(e);
+    set("No se pudo hacer la copia. Comprueba la conexión y vuelve a intentarlo (mejor desde un ordenador).");
   } finally { btn.disabled = false; }
 }
 
@@ -1971,6 +2292,7 @@ function viewImportar() {
       h("li", null, "Aquí, pulsa “Elegir archivo ZIP” y selecciona ese archivo."),
       h("li", null, "Se crean la obra, sus visitas y apuntes, y se suben las fotos y audios.")),
     h("p", { class: "hint" }, "No borres la obra del portal anterior hasta comprobar que aquí está completa."),
+    h("p", { class: "hint" }, "También sirve para recuperar una copia de seguridad: se importan todas sus obras como obras nuevas (si alguna ya existe, quedará repetida)."),
     btn, estado, input));
   return out;
 }
@@ -1983,11 +2305,15 @@ async function importarZip(file, btn, estado) {
     set("Leyendo el archivo…");
     await loadZip();
     const zip = await window.JSZip.loadAsync(file);
-    const datosF = Object.values(zip.files).find(f => !f.dir && /(^|\/)datos_obra\.json$/.test(f.name));
-    if (!datosF) { set("Este ZIP no contiene datos_obra.json. Usa el ZIP de “Descargar carpeta de la obra”."); btn.disabled = false; return; }
+    const todos = Object.values(zip.files).filter(f => !f.dir && /(^|\/)datos_obra\.json$/.test(f.name));
+    if (!todos.length) { set("Este ZIP no contiene datos_obra.json. Usa el ZIP de “Descargar carpeta de la obra” o una copia de seguridad."); btn.disabled = false; return; }
+    let obraId;
+    for (let k = 0; k < todos.length; k++) {
+    const pre = todos.length > 1 ? `Obra ${k + 1} de ${todos.length} · ` : "";
+    const datosF = todos[k];
     const base = datosF.name.replace(/datos_obra\.json$/, "");
     const d = JSON.parse(await datosF.async("string"));
-    const obraId = uuid();
+    obraId = uuid();
     const obra = { id: obraId, fases: Array.isArray(d.fases) && d.fases.length ? d.fases : [...DEFAULT_FASES] };
     OBRA_FIELDS.forEach(([k]) => { const legacy = Object.keys(LEGACY_KEYS).find(x => LEGACY_KEYS[x] === k); const val = d[k] ?? (legacy ? d[legacy] : ""); obra[k] = typeof val === "string" ? val : ""; });
     if (!obra.nombre) obra.nombre = "Obra importada";
@@ -2007,7 +2333,7 @@ async function importarZip(file, btn, estado) {
       const aps = v.apuntes || [];
       for (let j = 0; j < aps.length; j++) {
         const a = aps[j];
-        set(`Visita ${i + 1} de ${visitas.length} · apunte ${j + 1} de ${aps.length}…`);
+        set(`${pre}Visita ${i + 1} de ${visitas.length} · apunte ${j + 1} de ${aps.length}…`);
         const fotos = [];
         for (const nombre of a.fotos || []) {
           const zf = typeof nombre === "string" && zip.file(`${base}${v.carpeta}/${nombre}`);
@@ -2030,10 +2356,12 @@ async function importarZip(file, btn, estado) {
         await q(S.sb.from("apuntes").insert({ visita_id: visitaId, obra_id: obraId, ts, fase: a.fase || "Otros", nota: a.nota || "", fotos, audio }));
       }
     }
+    }
     await cargarObras();
-    set(fallos ? `Obra importada, pero ${fallos} foto${fallos === 1 ? "" : "s"} o audio${fallos === 1 ? "" : "s"} no se pudo subir.` : "Obra importada.");
-    toast("Obra importada", !!fallos);
-    setTimeout(() => go("obra-" + obraId), 1200);
+    const que = todos.length > 1 ? `${todos.length} obras importadas` : "Obra importada";
+    set(fallos ? `${que}, pero ${fallos} foto${fallos === 1 ? "" : "s"} o audio${fallos === 1 ? "" : "s"} no se pudo subir.` : `${que}.`);
+    toast(que, !!fallos);
+    setTimeout(() => go(todos.length > 1 ? "" : "obra-" + obraId), 1200);
   } catch {
     set("Se interrumpió la importación. Lo ya importado se ha guardado; revisa la obra antes de repetir para no duplicar.");
     btn.disabled = false;

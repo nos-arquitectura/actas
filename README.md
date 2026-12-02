@@ -15,6 +15,9 @@ Los datos, fotos y audios se guardan en Supabase; la web se publica gratis con G
 - Finalizar obra: descarga un ZIP con actas, fotos, audios y datos, y después permite borrarla.
 - Importar obra desde ZIP: sirve para pasar obras del portal anterior (artefacto de Claude) o restaurar una archivada.
 - Acceso solo con usuario y contraseña, por invitación. Los cambios de los compañeros aparecen en tiempo real.
+- Sin cobertura: visitas, apuntes, fotos y audios se guardan en el móvil (IndexedDB) y se suben solos al volver la conexión. La app se puede abrir sin red con lo último visto en ese móvil. Un aviso arriba indica lo que queda por subir.
+- El apunte a medias se guarda como borrador (al salir de la visita o si el móvil recarga la página).
+- Copia de seguridad: ZIP con todas las obras (en "Mis obras"); se recupera con "Importar obra". Aviso en la app si pasa más de un mes desde la última copia en ese dispositivo.
 
 ## Puesta en marcha (una sola vez)
 
@@ -42,7 +45,7 @@ Los datos, fotos y audios se guardan en Supabase; la web se publica gratis con G
 
 - 500 MB de base de datos y 1 GB de archivos (≈ 2.000 fotos de 500 KB). Usa "Finalizar obra" para liberar espacio.
 - El proyecto se pausa tras 7 días sin uso; se reactiva desde el panel de Supabase.
-- Sin copias de seguridad automáticas descargables: el ZIP de "Finalizar obra" es la copia.
+- Sin copias de seguridad automáticas descargables: usar "Descargar copia de seguridad" una vez al mes (desde un ordenador) y guardarla fuera.
 
 ## Archivos
 
@@ -54,5 +57,5 @@ Los datos, fotos y audios se guardan en Supabase; la web se publica gratis con G
 | `vendor/` | Librerías (Supabase, jsPDF, docx, JSZip, heic2any) |
 | `supabase/schema.sql` | Tablas, permisos y almacenamiento |
 | `supabase/fase2.sql` | Actualización: personas de la obra y asistentes (solo para proyectos creados antes; ya incluida en `schema.sql`) |
-| `supabase/solo-admin-borra-obras.sql` | Actualización: solo el administrador puede eliminar obras (ya incluida en `schema.sql`; hay que poner el correo del administrador) |
+| `supabase/solo-admin-borra-obras.sql` | Opcional, para más adelante: solo el administrador puede eliminar obras (hay que poner el correo del administrador y cambiar `puedeBorrarObras` en `app.js`) |
 | `supabase/functions/redactar/` | Función de IA |

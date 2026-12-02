@@ -1,4 +1,7 @@
 -- Actas de Visita de Obra · nos arquitectura
+-- OPCIONAL, PARA MÁS ADELANTE (de momento no hace falta ejecutarlo).
+-- Si se ejecuta, en app.js hay que cambiar puedeBorrarObras por: S.me?.rol === "admin".
+--
 -- Solo el ADMINISTRADOR puede eliminar obras (los demás miembros siguen pudiendo crear y editar,
 -- y borrar visitas y apuntes).
 --
