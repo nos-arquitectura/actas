@@ -160,15 +160,17 @@ begin
   begin alter publication supabase_realtime add table public.apuntes; exception when others then null; end;
 end $$;
 
--- Funciones auxiliares: no exponerlas a usuarios anónimos
-revoke execute on function public.es_miembro() from anon;
-revoke execute on function public.puede_editar() from anon;
-revoke execute on function public.alta_miembro() from anon, authenticated;
 
 -- ---------- permisos de acceso a la API (algunos proyectos nuevos no los dan por defecto) ----------
-grant usage on schema public to anon, authenticated;
-grant select, insert, update, delete on public.miembros, public.obras, public.visitas, public.apuntes to authenticated;
-grant execute on function public.es_miembro(), public.puede_editar() to authenticated;
+-- (Lo mismo que supabase/permisos.sql; necesario en proyectos creados desde finales de 2026.)
+grant usage on schema public to anon, authenticated, service_role;
+grant all on all tables in schema public to anon, authenticated, service_role;
+grant all on all functions in schema public to anon, authenticated, service_role;
+grant all on all sequences in schema public to anon, authenticated, service_role;
+alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
+alter default privileges in schema public grant all on functions to anon, authenticated, service_role;
+alter default privileges in schema public grant all on sequences to anon, authenticated, service_role;
+notify pgrst, 'reload schema';
 
 -- ---------- usuarios creados antes de instalar este esquema: darlos de alta como miembros ----------
 insert into public.miembros (user_id, email, nombre)
