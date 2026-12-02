@@ -254,10 +254,11 @@ window.addEventListener("hashchange", () => {
   parseRoute(); render(); window.scrollTo(0, 0);
 });
 
-function discardPending() {
-  for (const f of S.pendFotos) if (f.path) borrarAsset(f);
-  if (S.pendAudio?.path) borrarAsset(S.pendAudio);
-  S.pendFotos = []; S.pendAudio = null;
+function discardPending(ctx = S) {
+  for (const f of ctx.pendFotos) if (f.path) borrarAsset(f);
+  if (ctx.pendAudio?.path) borrarAsset(ctx.pendAudio);
+  ctx.pendFotos = []; ctx.pendAudio = null;
+  if (ctx === S && S.edCtx) { S.edCtx.cerrado = true; discardPending(S.edCtx); S.edCtx = null; }
 }
 
 function subscribeFor(route) {
@@ -778,24 +779,66 @@ function audioEl(au) {
 }
 
 function editarApunte(a, el) {
+  if (S.edCtx) { S.edCtx.cerrado = true; discardPending(S.edCtx); } // otra edición abierta: se descarta
   S.editing = a.id;
   const key = "edit:" + a.id;
+  // Las fotos y el audio guardados solo se borran al pulsar Guardar; lo subido y cancelado se descarta
+  const ctx = S.edCtx = { pendFotos: [], pendAudio: null, box: "pend-" + a.id, btnGrabar: "btnGrabarEd", fotosGuardadas: [...(a.fotos || [])], audioGuardado: a.audio || null };
   const pt = partesNota(a.nota);
   const ta = h("textarea", { value: pt.descripcion, dataset: { field: key }, "aria-label": "Descripción" });
   const extras = camposExtra(key, pt);
   const sel = h("select", { "aria-label": "Fase" }, [...new Set([...fasesDe(curObra()), a.fase])].map(f => h("option", { value: f, text: f })));
   sel.value = a.fase;
+  const fotoCam = h("input", { type: "file", accept: "image/*", capture: "environment", hidden: true });
+  const fotoGal = h("input", { type: "file", accept: "image/*", multiple: true, hidden: true });
+  const audioIn = h("input", { type: "file", accept: "audio/*,.m4a,.mp3,.wav,.ogg,.opus,.aac,.amr,.webm", hidden: true });
+  const audioCap = h("input", { type: "file", accept: "audio/*", capture: "user", hidden: true });
+  fotoCam.addEventListener("change", () => { addFotos(fotoCam.files, ctx); fotoCam.value = ""; });
+  fotoGal.addEventListener("change", () => { addFotos(fotoGal.files, ctx); fotoGal.value = ""; });
+  audioIn.addEventListener("change", () => { addAudio(audioIn.files[0], null, ctx); audioIn.value = ""; });
+  audioCap.addEventListener("change", () => { addAudio(audioCap.files[0], null, ctx); audioCap.value = ""; });
   const save = h("button", { class: "btn btn-primary btn-sm" }, "Guardar");
   const cancel = h("button", { class: "btn btn-secondary btn-sm" }, "Cancelar");
-  const close = () => { S.editing = null; if (S.dictKey === key || S.dictKey?.startsWith(key + ":")) pararDictado(); renderApuntes(); };
+  const close = () => {
+    ctx.cerrado = true;
+    if (S.rec?.ctx === ctx) pararGrabacion(true);
+    if (S.edCtx === ctx) S.edCtx = null;
+    S.editing = null; if (S.dictKey === key || S.dictKey?.startsWith(key + ":")) pararDictado(); renderApuntes();
+  };
   save.addEventListener("click", async () => {
-    save.disabled = true;
+    if (S.rec?.ctx === ctx) { toast("Para la grabación antes de guardar.", true); return; }
+    if (ctx.pendFotos.some(f => f.busy) || ctx.pendAudio?.busy) { toast("Espera a que terminen de subirse los adjuntos.", true); return; }
     const nuevaNota = unirNota({ descripcion: ta.value, ...extras.valores() });
-    try { await q(S.sb.from("apuntes").update({ nota: nuevaNota, fase: sel.value }).eq("id", a.id)); Object.assign(a, { nota: nuevaNota, fase: sel.value }); close(); }
-    catch { save.disabled = false; toast("No se pudo guardar el apunte.", true); }
+    const fotos = [...ctx.fotosGuardadas, ...ctx.pendFotos.map(({ path }) => ({ path }))];
+    const audio = ctx.pendAudio ? { path: ctx.pendAudio.path, nombre: ctx.pendAudio.nombre, formato: ctx.pendAudio.formato || "" } : ctx.audioGuardado;
+    if (!nuevaNota && !fotos.length && !audio) { toast("El apunte se quedaría vacío. Si no lo quieres, usa Eliminar.", true); return; }
+    save.disabled = true;
+    try {
+      await q(S.sb.from("apuntes").update({ nota: nuevaNota, fase: sel.value, fotos, audio }).eq("id", a.id));
+      // Ya guardado: ahora sí se borran los archivos que se han quitado o sustituido
+      const siguen = new Set([...fotos.map(f => f.path), audio?.path].filter(Boolean));
+      [...(a.fotos || []), ...(a.audio ? [a.audio] : [])].filter(f => f?.path && !siguen.has(f.path)).forEach(borrarAsset);
+      ctx.pendFotos.forEach(f => f.localUrl && S.urls.set(f.path, f.localUrl));
+      if (ctx.pendAudio?.localUrl) S.urls.set(ctx.pendAudio.path, ctx.pendAudio.localUrl);
+      Object.assign(a, { nota: nuevaNota, fase: sel.value, fotos, audio });
+      ctx.pendFotos = []; ctx.pendAudio = null; // ya forman parte del apunte: que no se borren al cerrar
+      close();
+    } catch { save.disabled = false; toast("No se pudo guardar el apunte.", true); }
   });
-  cancel.addEventListener("click", close);
-  el.replaceChildren(h("div", { class: "lblrow", style: "margin-top:0" }, sel, micBtn(key)), h("div", { class: "live", dataset: { live: key } }), ta, extras.el, h("div", { class: "row", style: "margin-top:8px" }, save, cancel));
+  cancel.addEventListener("click", () => { discardPending(ctx); close(); });
+  el.replaceChildren(h("div", { class: "lblrow", style: "margin-top:0" }, sel, micBtn(key)), h("div", { class: "live", dataset: { live: key } }), ta, extras.el,
+    h("span", { class: "lbl sub" }, "Fotos y audio"),
+    h("div", { id: ctx.box }),
+    h("div", { class: "row", style: "margin-top:8px" },
+      h("button", { class: "btn btn-secondary btn-sm", onclick: () => fotoCam.click() }, "Hacer foto"),
+      h("button", { class: "btn btn-secondary btn-sm", onclick: () => fotoGal.click() }, "Elegir foto")),
+    h("div", { class: "row", style: "margin-top:8px" },
+      h("button", { class: "btn btn-secondary btn-sm", id: ctx.btnGrabar, onclick: () => puedeGrabar() ? toggleGrabacion(ctx) : audioCap.click() }, "Grabar audio"),
+      h("button", { class: "btn btn-secondary btn-sm", onclick: () => audioIn.click() }, "Elegir audio")),
+    h("p", { class: "hint" }, "Un apunte tiene un solo audio: si añades otro, sustituye al anterior. Lo que quites se borra al pulsar Guardar."),
+    fotoCam, fotoGal, audioIn, audioCap,
+    h("div", { class: "row", style: "margin-top:10px" }, save, cancel));
+  renderPending(ctx);
   syncMics(); ta.focus();
 }
 
@@ -878,16 +921,21 @@ async function addApunte() {
 }
 
 /* ---------- adjuntos ---------- */
-function renderPending() {
-  const box = document.getElementById("pending");
+// ctx = S para el apunte nuevo, o S.edCtx para el apunte que se está editando (con sus fotos y audio ya guardados)
+function renderPending(ctx = S) {
+  const box = document.getElementById(ctx.box || "pending");
   if (!box) return;
   const kids = [];
-  if (S.pendFotos.length) kids.push(h("div", { class: "thumbs" }, S.pendFotos.map(f => f.busy
+  const guardadas = (ctx.fotosGuardadas || []).map(f => h("div", { class: "thumb" }, h("img", { src: src(f), alt: "Foto del apunte" }),
+    h("button", { class: "x", "aria-label": "Quitar foto", onclick: () => { ctx.fotosGuardadas = ctx.fotosGuardadas.filter(x => x !== f); renderPending(ctx); } }, "×")));
+  const nuevas = ctx.pendFotos.map(f => f.busy
     ? h("div", { class: "thumb busy" }, f.busy)
-    : h("div", { class: "thumb" }, h("img", { src: f.localUrl, alt: "Foto pendiente" }), h("button", { class: "x", "aria-label": "Quitar foto", onclick: () => { S.pendFotos = S.pendFotos.filter(x => x !== f); borrarAsset(f); renderPending(); } }, "×")))));
-  if (S.pendAudio) kids.push(S.pendAudio.busy
-    ? h("div", { class: "hint" }, S.pendAudio.busy)
-    : h("div", { class: "pending-audio" }, h("audio", { controls: true, src: S.pendAudio.localUrl }), h("button", { class: "btn btn-secondary btn-sm", onclick: () => { borrarAsset(S.pendAudio); S.pendAudio = null; renderPending(); } }, "Quitar audio")));
+    : h("div", { class: "thumb" }, h("img", { src: f.localUrl, alt: "Foto pendiente" }), h("button", { class: "x", "aria-label": "Quitar foto", onclick: () => { ctx.pendFotos = ctx.pendFotos.filter(x => x !== f); borrarAsset(f); renderPending(ctx); } }, "×")));
+  if (guardadas.length || nuevas.length) kids.push(h("div", { class: "thumbs" }, guardadas, nuevas));
+  if (ctx.pendAudio) kids.push(ctx.pendAudio.busy
+    ? h("div", { class: "hint" }, ctx.pendAudio.busy)
+    : h("div", { class: "pending-audio" }, h("audio", { controls: true, src: ctx.pendAudio.localUrl }), h("button", { class: "btn btn-secondary btn-sm", onclick: () => { borrarAsset(ctx.pendAudio); ctx.pendAudio = null; renderPending(ctx); } }, "Quitar audio")));
+  else if (ctx.audioGuardado) kids.push(h("div", { class: "pending-audio" }, audioEl(ctx.audioGuardado), h("button", { class: "btn btn-secondary btn-sm", onclick: () => { ctx.audioGuardado = null; renderPending(ctx); } }, "Quitar audio")));
   box.replaceChildren(...kids);
 }
 
@@ -941,13 +989,15 @@ function errSubida(e, que) {
   return `No se pudo subir ${que}. Comprueba la conexión.`;
 }
 
-async function addFotos(files) {
+async function addFotos(files, ctx = S) {
   for (const file of [...(files || [])]) {
     const item = { busy: "Subiendo…" };
-    S.pendFotos.push(item); renderPending();
+    ctx.pendFotos.push(item); renderPending(ctx);
     try { const { blob, type, ext } = await comprimir(file); Object.assign(item, await subir(blob, type, ext)); delete item.busy; }
-    catch (e) { S.pendFotos = S.pendFotos.filter(x => x !== item); toast(errSubida(e, "la foto"), true); }
-    renderPending();
+    catch (e) { ctx.pendFotos = ctx.pendFotos.filter(x => x !== item); toast(errSubida(e, "la foto"), true); }
+    // Si mientras se subía se canceló la edición, la foto no se usará: se borra
+    if (ctx.cerrado && item.path) borrarAsset(item);
+    renderPending(ctx);
   }
 }
 
@@ -983,43 +1033,46 @@ async function prepararAudio(file, onProg) {
 }
 const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
-async function addAudio(file, yaListo) {
+async function addAudio(file, yaListo, ctx = S) {
   if (!file) return;
-  if (S.pendAudio?.path) borrarAsset(S.pendAudio);
+  if (ctx.pendAudio?.path) borrarAsset(ctx.pendAudio);
   const item = { busy: "Preparando audio…", nombre: file.name || "Audio" };
-  S.pendAudio = item; renderPending();
+  ctx.pendAudio = item; renderPending(ctx);
   try {
-    const p = yaListo || await prepararAudio(file, (t, tot) => { item.busy = `Convirtiendo audio ${mmss(t)} / ${mmss(tot)}`; renderPending(); });
-    item.busy = "Subiendo audio…"; renderPending();
+    const p = yaListo || await prepararAudio(file, (t, tot) => { item.busy = `Convirtiendo audio ${mmss(t)} / ${mmss(tot)}`; renderPending(ctx); });
+    item.busy = "Subiendo audio…"; renderPending(ctx);
     Object.assign(item, await subir(p.blob, p.type, p.ext), { formato: p.formato }); delete item.busy;
-  } catch (e) { if (S.pendAudio === item) S.pendAudio = null; toast(errSubida(e, "el audio"), true); }
-  renderPending();
+  } catch (e) { if (ctx.pendAudio === item) ctx.pendAudio = null; toast(errSubida(e, "el audio"), true); }
+  if (ctx.pendAudio !== item && item.path) borrarAsset(item); // sustituido o cancelado mientras se subía
+  else if (ctx.cerrado && item.path) borrarAsset(item);
+  renderPending(ctx);
 }
 
 /* Grabación directa con el micrófono (sin salir de la aplicación). */
 function puedeGrabar() { return !!(navigator.mediaDevices?.getUserMedia && window.MediaRecorder); }
-async function toggleGrabacion() {
-  const btn = document.getElementById("btnGrabar");
-  if (S.rec) { pararGrabacion(false); return; }
+async function toggleGrabacion(ctx = S) {
+  const idBtn = ctx.btnGrabar || "btnGrabar";
+  const btn = document.getElementById(idBtn);
+  if (S.rec) { if (S.rec.ctx !== ctx) { toast("Ya hay una grabación en marcha.", true); return; } pararGrabacion(false); return; }
   let stream;
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
   catch { toast("Sin permiso de micrófono. Actívalo en los ajustes del navegador.", true); return; }
   const mime = AUDIO_MIMES.find(m => MediaRecorder.isTypeSupported(m)) || "";
   const rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
   const chunks = []; const t0 = Date.now();
-  S.rec = { rec, stream, cancel: false };
+  S.rec = { rec, stream, cancel: false, ctx };
   rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
   rec.onstop = () => {
     stream.getTracks().forEach(t => t.stop());
     clearInterval(S.rec?.iv);
     const cancel = S.rec?.cancel; S.rec = null;
-    const b = document.getElementById("btnGrabar"); if (b) { b.classList.remove("recording"); b.textContent = "Grabar audio"; }
-    if (cancel || !chunks.length) return;
+    const b = document.getElementById(idBtn); if (b) { b.classList.remove("recording"); b.textContent = "Grabar audio"; }
+    if (cancel || !chunks.length || ctx.cerrado) return;
     const type = (rec.mimeType || mime || "audio/webm").split(";")[0];
     const blob = new Blob(chunks, { type });
     const ext = /mp4/.test(type) ? "m4a" : "webm";
     addAudio(new File([blob], `grabacion_${new Date().toTimeString().slice(0, 5).replace(":", "")}.${ext}`, { type }),
-      { blob, type, formato: formatoDe(rec.mimeType || mime), ext });
+      { blob, type, formato: formatoDe(rec.mimeType || mime), ext }, ctx);
   };
   rec.start(1000);
   btn.classList.add("recording");
