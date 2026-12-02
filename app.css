@@ -1,5 +1,6 @@
 /* Layout: una columna de 720px, marca centrada arriba, navegación fija; pensada para el móvil en obra. */
 :root {
+  color-scheme: light;
   --bg: #ffffff;
   --panel: #ffffff;
   --panel2: #f5f5f4;
@@ -16,18 +17,6 @@
   --shade: rgba(0,0,0,.9);
   --font: "Helvetica Neue", -apple-system, BlinkMacSystemFont, Arial, sans-serif;
 }
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --bg: #131313; --panel: #1b1b1b; --panel2: #232322; --text: #ececea; --muted: #9a9a95; --line: #333331;
-    --ink: #ececea; --on-ink: #131313; --danger: #ec7b70; --danger-soft: #3a201e; --ok: #7cc49d; --ok-soft: #1c2f25; --rec: #ff6a5d;
-    color-scheme: dark;
-  }
-}
-:root[data-theme="dark"] {
-  --bg: #131313; --panel: #1b1b1b; --panel2: #232322; --text: #ececea; --muted: #9a9a95; --line: #333331;
-  --ink: #ececea; --on-ink: #131313; --danger: #ec7b70; --danger-soft: #3a201e; --ok: #7cc49d; --ok-soft: #1c2f25; --rec: #ff6a5d;
-  color-scheme: dark;
-}
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--font); font-size: 15px; line-height: 1.45; -webkit-tap-highlight-color: transparent; }
 body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 10; background: var(--bg); }
@@ -37,6 +26,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 
 .wrap { max-width: 720px; margin: 0 auto; padding-block: 0 120px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
 .brand { padding: 20px 0 10px; text-align: center; border-bottom: 1px solid var(--line); }
+.brand .brandlogo { display: block; height: 46px; width: auto; margin: 0 auto; }
 .brand .logo { font-size: 22px; letter-spacing: .02em; font-weight: 600; }
 .brand .sub { font-size: 10.5px; letter-spacing: .22em; color: var(--muted); text-transform: uppercase; margin-top: 2px; }
 .topnav { display: grid; grid-template-columns: 80px 1fr 80px; align-items: center; padding: 12px 0 8px; position: sticky; top: env(safe-area-inset-top, 0px); background: var(--bg); z-index: 5; gap: 8px; }

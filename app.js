@@ -1018,6 +1018,13 @@ function copiarActa() {
   try { navigator.clipboard.writeText(t).then(() => toast("Texto del acta copiado"), fallback); } catch { fallback(); }
 }
 
+/* Logo para PDF y Word */
+let logoP;
+function logoDoc() {
+  logoP ||= fetch("logo-doc.png").then(r => r.ok ? r.blob() : null).then(b => b && new Promise(res => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = () => res(null); fr.readAsDataURL(b); })).catch(() => null);
+  return logoP;
+}
+
 /* PDF */
 function loadJsPDF() { return loadScript("vendor/jspdf.umd.min.js", () => window.jspdf); }
 async function imgData(f) {
@@ -1054,9 +1061,14 @@ async function construirPdf(o = curObra(), v = curVisita(), lista = apuntesOrden
   const rule = () => { ensure(4); doc.setDrawColor(200); doc.setLineWidth(0.2); doc.line(M, y, W - M, y); y += 4; };
   const heading = (t) => { y += 2; ensure(12); write(t.toUpperCase(), 8.5, "bold", 1); doc.setDrawColor(200); doc.setLineWidth(0.2); doc.line(M, y, W - M, y); y += 3; };
 
-  doc.setFont("helvetica", "bold"); doc.setFontSize(16); doc.text("nos", W / 2, y + 5, { align: "center" });
-  doc.setFont("helvetica", "normal"); doc.setFontSize(6.5); doc.setTextColor(120); doc.text("A R Q U I T E C T U R A", W / 2, y + 9, { align: "center" }); doc.setTextColor(0);
-  y += 14; rule();
+  const logo = await logoDoc();
+  if (logo) { const lw = 30, lh = lw * 270 / 600; doc.addImage(logo, "PNG", (W - lw) / 2, y, lw, lh); y += lh + 4; }
+  else {
+    doc.setFont("helvetica", "bold"); doc.setFontSize(16); doc.text("nos", W / 2, y + 5, { align: "center" });
+    doc.setFont("helvetica", "normal"); doc.setFontSize(6.5); doc.setTextColor(120); doc.text("A R Q U I T E C T U R A", W / 2, y + 9, { align: "center" }); doc.setTextColor(0);
+    y += 14;
+  }
+  rule();
   write("ACTA DE VISITA DE OBRA", 13, "bold", 2);
   write(`${fmtFechaLarga(v.fecha)}${v.horario ? "  ·  " + v.horario : ""}`, 10, "normal", 3);
 
@@ -1139,9 +1151,13 @@ async function construirDocx(o = curObra(), v = curVisita(), lista = apuntesOrde
     ] }))
   });
 
+  const logo = await logoDoc();
+  const cabecera = logo
+    ? [new Paragraph({ alignment: AlignmentType.CENTER, spacing: { after: 240 }, border: { bottom: { style: BorderStyle.SINGLE, size: 4, color: "C8C8C8", space: 8 } }, children: [new ImageRun({ type: "png", data: Uint8Array.from(atob(logo.split(",")[1]), c => c.charCodeAt(0)), transformation: { width: 120, height: 54 } })] })]
+    : [new Paragraph({ alignment: AlignmentType.CENTER, children: [t("nos", { size: 32, bold: true })] }),
+       new Paragraph({ alignment: AlignmentType.CENTER, spacing: { after: 240 }, border: { bottom: { style: BorderStyle.SINGLE, size: 4, color: "C8C8C8", space: 8 } }, children: [t("A R Q U I T E C T U R A", { size: 13, color: "787878" })] })];
   const hijos = [
-    new Paragraph({ alignment: AlignmentType.CENTER, children: [t("nos", { size: 32, bold: true })] }),
-    new Paragraph({ alignment: AlignmentType.CENTER, spacing: { after: 240 }, border: { bottom: { style: BorderStyle.SINGLE, size: 4, color: "C8C8C8", space: 8 } }, children: [t("A R Q U I T E C T U R A", { size: 13, color: "787878" })] }),
+    ...cabecera,
     new Paragraph({ heading: HeadingLevel.TITLE, spacing: { after: 60 }, children: [t("ACTA DE VISITA DE OBRA", { size: 26, bold: true })] }),
     new Paragraph({ spacing: { after: 120 }, children: [t(`${fmtFechaLarga(v.fecha)}${v.horario ? "  ·  " + v.horario : ""}`)] })
   ];
