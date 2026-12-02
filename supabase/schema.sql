@@ -139,6 +139,14 @@ begin
   end loop;
 end $$;
 
+-- Eliminar obras: solo el administrador (igual que supabase/solo-admin-borra-obras.sql)
+create or replace function public.es_admin()
+returns boolean language sql stable security definer set search_path = public as $$
+  select exists (select 1 from public.miembros where user_id = auth.uid() and rol = 'admin');
+$$;
+drop policy if exists obras_borrar on public.obras;
+create policy obras_borrar on public.obras for delete to authenticated using (public.es_admin());
+
 -- ---------- almacenamiento de fotos y audios (privado) ----------
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values ('adjuntos', 'adjuntos', false, 52428800,

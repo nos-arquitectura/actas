@@ -54,4 +54,5 @@ Los datos, fotos y audios se guardan en Supabase; la web se publica gratis con G
 | `vendor/` | Librerías (Supabase, jsPDF, docx, JSZip, heic2any) |
 | `supabase/schema.sql` | Tablas, permisos y almacenamiento |
 | `supabase/fase2.sql` | Actualización: personas de la obra y asistentes (solo para proyectos creados antes; ya incluida en `schema.sql`) |
+| `supabase/solo-admin-borra-obras.sql` | Actualización: solo el administrador puede eliminar obras (ya incluida en `schema.sql`; hay que poner el correo del administrador) |
 | `supabase/functions/redactar/` | Función de IA |
