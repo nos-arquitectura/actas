@@ -508,6 +508,8 @@ function viewVisita(obraId, visitaId) {
       !ro && CFG.IA_ACTIVA ? h("button", { class: "btn btn-secondary", id: "btnRedactar", onclick: redactarIA }, "Redactar con IA") : null,
       h("button", { class: "btn btn-primary", id: "btnPdf", onclick: descargarPdf }, "Descargar acta PDF")),
     h("div", { class: "row", style: "margin-top:10px" },
+      h("button", { class: "btn btn-secondary", id: "btnWord", onclick: descargarWord }, "Descargar Word")),
+    h("div", { class: "row", style: "margin-top:10px" },
       h("button", { class: "btn btn-secondary btn-sm", onclick: copiarActa }, "Copiar texto"),
       h("button", { class: "btn btn-secondary btn-sm", onclick: () => exportarCsv(o, v) }, "CSV")));
   root.append(h("h2", { class: "section" }, "Acta"), acta);
@@ -1114,6 +1116,100 @@ async function construirPdf(o = curObra(), v = curVisita(), lista = apuntesOrden
   return doc.output("blob");
 }
 
+/* Word (.docx) editable, con la misma estructura que el PDF */
+function loadDocx() { return loadScript("vendor/docx.min.js", () => window.docx); }
+
+async function construirDocx(o = curObra(), v = curVisita(), lista = apuntesOrden()) {
+  await loadDocx();
+  const D = window.docx;
+  const { Document, Packer, Paragraph, TextRun, Table, TableRow, TableCell, WidthType, AlignmentType, ImageRun, BorderStyle, Footer, PageNumber, HeadingLevel } = D;
+  const red = { ...(v.redaccion || {}), ...(v.id === S.route.visitaId ? (S.visitaQueue.redaccion || {}) : {}) };
+  const FONT = "Helvetica";
+  const GRIS = "6E6E6E";
+  const sinBorde = { top: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" }, bottom: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" }, left: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" }, right: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" }, insideHorizontal: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" }, insideVertical: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" } };
+  const t = (text, opts = {}) => new TextRun({ text: String(text ?? ""), font: FONT, size: opts.size || 20, bold: !!opts.bold, color: opts.color, characterSpacing: opts.spacing });
+  // Un párrafo por línea, para que en Word se pueda editar cómodamente
+  const parrafos = (texto, opts = {}) => String(texto || "").split(/\r?\n/).map(l => new Paragraph({ children: [t(l, opts)], spacing: { after: 60 }, indent: opts.indent ? { left: opts.indent } : undefined }));
+  const titulo = (txt) => new Paragraph({ children: [t(txt.toUpperCase(), { size: 17, bold: true, color: GRIS, spacing: 20 })], spacing: { before: 280, after: 100 }, border: { bottom: { style: BorderStyle.SINGLE, size: 4, color: "C8C8C8", space: 4 } } });
+  const tablaKV = (pares) => new Table({
+    width: { size: 100, type: WidthType.PERCENTAGE }, borders: sinBorde,
+    rows: pares.map(([l, val]) => new TableRow({ children: [
+      new TableCell({ width: { size: 32, type: WidthType.PERCENTAGE }, children: [new Paragraph({ children: [t(l, { size: 18, bold: true, color: GRIS })] })] }),
+      new TableCell({ width: { size: 68, type: WidthType.PERCENTAGE }, children: parrafos(val, { size: 18 }) })
+    ] }))
+  });
+
+  const hijos = [
+    new Paragraph({ alignment: AlignmentType.CENTER, children: [t("nos", { size: 32, bold: true })] }),
+    new Paragraph({ alignment: AlignmentType.CENTER, spacing: { after: 240 }, border: { bottom: { style: BorderStyle.SINGLE, size: 4, color: "C8C8C8", space: 8 } }, children: [t("A R Q U I T E C T U R A", { size: 13, color: "787878" })] }),
+    new Paragraph({ heading: HeadingLevel.TITLE, spacing: { after: 60 }, children: [t("ACTA DE VISITA DE OBRA", { size: 26, bold: true })] }),
+    new Paragraph({ spacing: { after: 120 }, children: [t(`${fmtFechaLarga(v.fecha)}${v.horario ? "  ·  " + v.horario : ""}`)] })
+  ];
+
+  hijos.push(titulo("Datos de la obra"));
+  const datos = OBRA_FIELDS.slice(0, 7).filter(([k]) => o[k]).map(([k, l]) => [l, o[k]]);
+  if (datos.length) hijos.push(tablaKV(datos));
+  const df = OBRA_FIELDS.slice(7).filter(([k]) => o[k]).map(([k, l]) => [l, o[k]]);
+  if (df.length) { hijos.push(titulo("Dirección facultativa")); hijos.push(tablaKV(df)); }
+  hijos.push(titulo("Asistentes"));
+  hijos.push(...parrafos(v.asistentes || " "));
+  hijos.push(titulo("Estado general de la obra"));
+  hijos.push(...parrafos(v.estado || " "));
+
+  hijos.push(titulo("Asuntos tratados en obra"));
+  const grupos = apuntesPorFase(o, lista);
+  for (let i = 0; i < grupos.length; i++) {
+    const [fase, list] = grupos[i];
+    hijos.push(new Paragraph({ spacing: { before: 200, after: 80 }, children: [t(`${i + 1}. ${fase}`, { size: 22, bold: true })] }));
+    hijos.push(...parrafos(textoFase(fase, list, red) || " ", { indent: 280 }));
+    // Fotos en una tabla de 2 columnas
+    const imgs = [];
+    for (const f of list.flatMap(a => a.fotos || [])) {
+      const im = await imgData(f);
+      if (!im) continue;
+      const bin = Uint8Array.from(atob(im.data.split(",")[1]), c => c.charCodeAt(0));
+      let w = 300, hh = Math.round(300 * im.h / im.w); if (hh > 280) { hh = 280; w = Math.round(280 * im.w / im.h); }
+      imgs.push(new ImageRun({ type: "jpg", data: bin, transformation: { width: w, height: hh } }));
+    }
+    if (imgs.length) {
+      const filas = [];
+      for (let k = 0; k < imgs.length; k += 2) filas.push(new TableRow({ children: [0, 1].map(j => new TableCell({ width: { size: 50, type: WidthType.PERCENTAGE }, children: [new Paragraph({ alignment: AlignmentType.CENTER, spacing: { before: 80, after: 80 }, children: imgs[k + j] ? [imgs[k + j]] : [] })] })) }));
+      hijos.push(new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, borders: sinBorde, rows: filas }));
+    }
+  }
+
+  hijos.push(new Paragraph({ spacing: { before: 480 }, children: [] }));
+  const firmas = [["El director de la obra", o.director_obra], ["El director de la ejecución", o.director_ejecucion], ["El constructor", o.constructor_obra]];
+  hijos.push(new Table({
+    width: { size: 100, type: WidthType.PERCENTAGE }, borders: sinBorde,
+    rows: [new TableRow({ children: firmas.map(([l, n]) => new TableCell({ width: { size: 33, type: WidthType.PERCENTAGE }, children: [
+      new Paragraph({ spacing: { after: 900 }, children: [t(l.toUpperCase(), { size: 16, bold: true, color: GRIS })] }),
+      new Paragraph({ border: { top: { style: BorderStyle.SINGLE, size: 4, color: "A0A0A0", space: 4 } }, children: [t(n || "", { size: 18 })] })
+    ] })) })]
+  }));
+
+  const doc = new Document({
+    creator: "nos arquitectura", title: `Acta de visita ${o.nombre || ""} ${fmtFecha(v.fecha)}`,
+    styles: { default: { document: { run: { font: FONT, size: 20 } } } },
+    sections: [{
+      properties: { page: { margin: { top: 1020, bottom: 1020, left: 1020, right: 1020 } } },
+      footers: { default: new Footer({ children: [new Paragraph({ children: [t(`${o.nombre || ""} · Acta de visita ${fmtFecha(v.fecha)}    `, { size: 15, color: "828282" }), new TextRun({ children: [PageNumber.CURRENT, " / ", PageNumber.TOTAL_PAGES], font: FONT, size: 15, color: "828282" })] })] }) },
+      children: hijos
+    }]
+  });
+  return Packer.toBlob(doc);
+}
+
+async function descargarWord() {
+  const btn = document.getElementById("btnWord");
+  if (!apuntesPorFase().length) { toast("Añade apuntes antes de generar el acta.", true); return; }
+  btn.disabled = true; btn.textContent = "Generando Word…";
+  await flushVisita();
+  try { const blob = await construirDocx(); await guardarArchivo(nombreArchivo("docx"), blob, "Word"); }
+  catch (e) { console.error(e); toast("No se pudo generar el Word. Comprueba la conexión.", true); }
+  btn.disabled = false; btn.textContent = "Descargar Word";
+}
+
 const limpio = (s) => (s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^A-Za-z0-9_-]+/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "") || "sin_nombre";
 function nombreArchivo(ext) {
   const o = curObra(), v = curVisita();
@@ -1140,6 +1236,7 @@ async function descargarPdf() {
   const btn = document.getElementById("btnPdf");
   if (!apuntesPorFase().length) { toast("Añade apuntes antes de generar el acta.", true); return; }
   btn.disabled = true; btn.textContent = "Generando PDF…";
+  await flushVisita();
   try { const blob = await construirPdf(); await guardarArchivo(nombreArchivo("pdf"), blob, "PDF"); }
   catch { toast("No se pudo generar el PDF. Comprueba la conexión.", true); }
   btn.disabled = false; btn.textContent = "Descargar acta PDF";
@@ -1199,6 +1296,7 @@ async function archivarObra(o, btn, estado) {
       if (usados[nombreCarpeta] > 1) nombreCarpeta += "_" + usados[nombreCarpeta];
       const carpeta = raiz.folder(nombreCarpeta);
       if (lista.length) { try { carpeta.file(`acta_${limpio(o.nombre)}_${v.fecha || ""}.pdf`, await construirPdf(o, v, lista)); } catch { fallos++; } }
+      if (lista.length) { try { carpeta.file(`acta_${limpio(o.nombre)}_${v.fecha || ""}.docx`, await construirDocx(o, v, lista)); } catch { fallos++; } }
       const apuntes = []; let nf = 0, na = 0;
       for (const a of lista) {
         const aj = { ...a, fotos: [], audio: null };
@@ -1217,7 +1315,7 @@ async function archivarObra(o, btn, estado) {
     raiz.file("datos_obra.json", JSON.stringify(datos, null, 2));
     raiz.file("LEEME.txt", [
       `Obra: ${o.nombre || ""}`, `Emplazamiento: ${o.emplazamiento || ""}`, `Archivada el ${new Date().toLocaleDateString("es-ES")} desde Actas de Visita de Obra · nos arquitectura.`, "",
-      "Contenido:", "- Una carpeta por visita (fecha_visita) con el acta en PDF, las fotos y los audios.",
+      "Contenido:", "- Una carpeta por visita (fecha_visita) con el acta en PDF y en Word, las fotos y los audios.",
       "- Los nombres de fotos y audios indican el orden y la fase.", "- datos_obra.json: todos los datos de la obra, visitas y apuntes, por si hay que recuperarlos (se puede volver a importar en la aplicación)."
     ].join("\r\n"));
     const blob = await zip.generateAsync({ type: "blob" }, (m) => set(`Comprimiendo… ${Math.round(m.percent)} %`));

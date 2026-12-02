@@ -9,7 +9,7 @@ Los datos, fotos y audios se guardan en Supabase; la web se publica gratis con G
 - Visitas con fecha, horario, asistentes y estado general.
 - Apuntes por fase con texto, fotos (se convierten a JPEG, también HEIC de iPhone) y audio (grabado en la app o elegido del móvil).
 - Dictado por voz (Chrome, Edge, Safari; no Firefox).
-- Acta en PDF con fotos y firmas, copia de texto y CSV.
+- Acta en PDF con fotos y firmas, y en Word (.docx) editable para completarla; copia de texto y CSV.
 - Redactar con IA (opcional, ver abajo).
 - Finalizar obra: descarga un ZIP con actas, fotos, audios y datos, y después permite borrarla.
 - Importar obra desde ZIP: sirve para pasar obras del portal anterior (artefacto de Claude) o restaurar una archivada.
@@ -50,6 +50,6 @@ Los datos, fotos y audios se guardan en Supabase; la web se publica gratis con G
 | `index.html`, `app.css`, `app.js` | La aplicación |
 | `config.js` | Conexión con Supabase |
 | `manifest.webmanifest`, `sw.js`, `icons/` | Instalación como app |
-| `vendor/` | Librerías (Supabase, jsPDF, JSZip, heic2any) |
+| `vendor/` | Librerías (Supabase, jsPDF, docx, JSZip, heic2any) |
 | `supabase/schema.sql` | Tablas, permisos y almacenamiento |
 | `supabase/functions/redactar/` | Función de IA |
