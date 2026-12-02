@@ -1477,7 +1477,8 @@ async function construirPdf(o = curObra(), v = curVisita(), lista = apuntesOrden
     etiqueta("NOTA", m.nota, GRIS, GRIS);
     fotosFase(ims);
   }
-  titulo("Otros", 6, 2.5);
+  doc.addPage(); y = TOP + 6; // la última hoja (otros, firmas y diligencia) va siempre en página nueva
+  titulo("Otros", 0, 2.5);
   if (otros) {
     const m = faseModelo(otros[0], otros[1], red);
     [...m.cuerpo, ...m.deficiencia, ...m.subsanacion, ...m.nota].forEach(p => {
@@ -1490,7 +1491,7 @@ async function construirPdf(o = curObra(), v = curVisita(), lista = apuntesOrden
 
   // Firmas
   const nombres = (k) => personasRol(o, k).map(p => p.nombre).filter(Boolean);
-  y += 14; ensure(75);
+  y += 14; ensure(125); // todo el bloque de firmas, diligencia y promotores junto
   const firma = (label, ns, cx) => {
     fuente("L", FS, OSC);
     const lb = doc.splitTextToSize(label, CW / 2 - 6); lb.forEach((l, i) => doc.text(l, cx, y + i * lhDe(FS), { align: "center" }));
@@ -1619,7 +1620,7 @@ async function construirDocx(o = curObra(), v = curVisita(), lista = apuntesOrde
     etiqueta("NOTA", m.nota, true, juntas);
     await fotosFase(ims);
   }
-  hijos.push(titulo("Otros", 480));
+  hijos.push(titulo("Otros", 0, { pageBreak: true })); // la última hoja empieza en página nueva
   const vineta = (t) => P([L("-\t" + t)], { after: 40, indent: { left: 340, hanging: 340 } });
   if (otros) {
     const m = faseModelo(otros[0], otros[1], red);
@@ -1636,13 +1637,13 @@ async function construirDocx(o = curObra(), v = curVisita(), lista = apuntesOrde
   ] });
   hijos.push(new Table({ width: { size: 9638, type: WidthType.DXA }, columnWidths: [4819, 4819], layout: TableLayoutType.FIXED, borders: sinBorde, rows: [
     new TableRow({ cantSplit: true, children: [firma("El Constructor", nombres("constructor_obra"), true), firma("Los directores de Obra", nombres("director_obra"), true)] }),
-    new TableRow({ cantSplit: true, children: [firma("El director de la Ejecución de la Obra", nombres("director_ejecucion")), firma("El Coordinador de Seguridad y Salud en fase de ejecución", nombres("coordinador_sys"))] })
+    new TableRow({ cantSplit: true, children: [firma("El director de la Ejecución de la Obra", nombres("director_ejecucion"), true), firma("El Coordinador de Seguridad y Salud en fase de ejecución", nombres("coordinador_sys"), true)] })
   ] }));
   const prom = nombres("promotor");
   hijos.push(
-    P([R("Diligencia:"), L(" " + TXT_DILIGENCIA)], { before: 1300, after: 500 }),
-    P([L(TXT_LUGAR_FECHA)], { align: AlignmentType.CENTER, after: 500 }),
-    P([L(prom.length === 1 ? "El promotor" : "Los promotores")], { align: AlignmentType.CENTER, after: 900 })
+    P([R("Diligencia:"), L(" " + TXT_DILIGENCIA)], { before: 1300, after: 500, keepNext: true }),
+    P([L(TXT_LUGAR_FECHA)], { align: AlignmentType.CENTER, after: 500, keepNext: true }),
+    P([L(prom.length === 1 ? "El promotor" : "Los promotores")], { align: AlignmentType.CENTER, after: 900, keepNext: true })
   );
   const pares = []; for (let i = 0; i < Math.max(2, prom.length); i += 2) pares.push([prom[i] || "", prom[i + 1] || ""]);
   if (prom.length === 1) hijos.push(P([L(prom[0])], { align: AlignmentType.CENTER }));
