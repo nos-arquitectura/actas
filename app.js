@@ -9,13 +9,13 @@ const OBRA_FIELDS = [
   ["nombre", "Nombre de la obra", "Ej: MDA · Vivienda en Mérida"],
   ["emplazamiento", "Emplazamiento", "Dirección, localidad"],
   ["licencia", "Licencia de obra", "Nº de referencia"],
-  ["promotor", "Promotor", "Nombre(s) + NIF"],
-  ["proyectista", "Proyectista", "Nombre + NIF + COL"],
+  ["promotor", "Promotor", "Nombre NIF: … (varios, separados por ;)"],
+  ["proyectista", "Proyectista", "Nombre NIF: … COL: … (varios, con ;)"],
   ["constructor_obra", "Constructor", "Empresa constructora"],
-  ["jefe_obra", "Jefe de obra", "Nombre + NIF"],
-  ["director_obra", "Director de la obra", ""],
-  ["director_ejecucion", "Director de la ejecución de la obra", ""],
-  ["coordinador_sys", "Coordinador de SyS en fase de ejecución", ""]
+  ["jefe_obra", "Jefe de obra", "Nombre NIF: …"],
+  ["director_obra", "Director de la obra", "Nombre NIF: … COL: … (varios, con ;)"],
+  ["director_ejecucion", "Director de la ejecución de la obra", "Nombre NIF: … COL: …"],
+  ["coordinador_sys", "Coordinador de SyS en fase de ejecución", "Nombre NIF: … COL: …"]
 ];
 // Nombres de campo del portal anterior (artefacto de Claude) → columnas nuevas, para importar sus ZIP.
 const LEGACY_KEYS = { constructorObra: "constructor_obra", jefeObra: "jefe_obra", directorObra: "director_obra", directorEjecucion: "director_ejecucion", coordinadorSys: "coordinador_sys" };
@@ -1039,14 +1039,64 @@ function logoDoc() {
   return logoP;
 }
 
-/* Tipografía en PDF y Word (Figtree, licencia OFL) */
-let PDFFONT = "helvetica";
+/* Tipografía en PDF y Word (Figtree, licencia OFL): Light para el texto, Regular para títulos y etiquetas */
 let fuentesP;
 function fuentes() {
-  fuentesP ||= Promise.all(["400", "700"].map(w => fetch(`fonts/figtree-${w}.ttf`).then(r => r.ok ? r.arrayBuffer() : null))).then(([n, b]) => (n && b) ? { normal: new Uint8Array(n), bold: new Uint8Array(b) } : null).catch(() => null);
+  fuentesP ||= Promise.all(["300", "400"].map(w => fetch(`fonts/figtree-${w}.ttf`).then(r => r.ok ? r.arrayBuffer() : null))).then(([l, n]) => (l && n) ? { light: new Uint8Array(l), normal: new Uint8Array(n) } : null).catch(() => null);
   return fuentesP;
 }
 function bytesBase64(u8) { let s = ""; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); }
+
+/* Contenido del acta (común a PDF y Word), siguiendo el modelo de acta del estudio.
+   Lo que no esté en la app se deja en blanco para completarlo después en Word. */
+const PIE_ESTUDIO = [["Pintor Sorolla, 22-09", "46002 · Valencia"], ["nos-arquitectura.com"], ["nos@nos-arquitectura.com", "627 283 053 · 665 335 398"]];
+const ROLES_OBRA = [["Promotor", "promotor"], ["Proyectista", "proyectista"], ["Constructor", "constructor_obra"], ["Jefe de obra", "jefe_obra"]];
+const ROLES_DF = [["Director de la obra", "director_obra"], ["Director de la ejecución de la obra", "director_ejecucion"], ["Coordinador de SyS en fase de ejecución", "coordinador_sys"]];
+const sinAcentos = (s) => String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+
+// "Nombre Apellido NIF: 12345678-A COL: 123 (COACV)" → { nombre, nif, col }. Una persona por línea (o separadas por ;).
+function personas(txt) {
+  return String(txt || "").split(/\r?\n|;|\s\/\s/).map(s => s.trim()).filter(Boolean).map(l => {
+    const nif = /\bNIF\.?\s*:?\s*([0-9A-Z][0-9A-Z.\-]{4,14})/i.exec(l)?.[1] || "";
+    const col = /\bCOL\.?\s*:?\s*(.+?)(?=\s+NIF\b|$)/i.exec(l)?.[1]?.trim() || "";
+    const nombre = l.split(/\b(?:NIF|COL)\b/i)[0].replace(/[\s,;·|–-]+$/, "").trim();
+    return { nombre, nif, col };
+  });
+}
+function filasRol(label, lista) {
+  return lista.length ? lista.map((p, i) => ({ label: i ? "" : label, ...p })) : [{ label, nombre: "", nif: "", col: "" }];
+}
+function asistentesModelo(o, v) {
+  const lineas = String(v.asistentes || "").split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  const usadas = new Set();
+  const de = (k) => personas(o[k]).filter(p => {
+    if (!p.nombre) return false;
+    const i = lineas.findIndex(l => sinAcentos(l).includes(sinAcentos(p.nombre)));
+    if (i < 0) return false;
+    usadas.add(i); return true;
+  });
+  const obra = ROLES_OBRA.flatMap(([l, k]) => filasRol(l, de(k)));
+  const df = ROLES_DF.flatMap(([l, k]) => filasRol(l, de(k)));
+  const otros = lineas.filter((_, i) => !usadas.has(i)).map((l, i) => ({ label: i ? "" : "Otros asistentes", nombre: l, nif: "", col: "" }));
+  return { obra, df, otros };
+}
+// Texto de una fase: la redacción si existe; si no, un párrafo por apunte.
+// Las líneas que empiezan por "Deficiencia:", "Subsanación:" o "Nota:" van a su apartado.
+function faseModelo(fase, list, red) {
+  const base = red[fase]?.trim() ? red[fase].trim().split(/\r?\n/) : list.filter(a => a.nota?.trim()).flatMap(a => a.nota.trim().split(/\r?\n/));
+  const m = { cuerpo: [], deficiencia: [], subsanacion: [], nota: [] };
+  for (const raw of base) {
+    const l = raw.trim();
+    const r = /^(?:\d+\.\s*)?(deficiencia|subsanaci[oó]n|nota)\s*[:.\-–]\s*(.*)$/i.exec(l);
+    if (r) m[sinAcentos(r[1])].push(r[2]);
+    else if (l) m.cuerpo.push(l);
+  }
+  return m;
+}
+function lugarDe(o) { return /\b\d{5}\s+([^,\n(]+)/.exec(o.emplazamiento || "")?.[1]?.trim() || ""; }
+function fechaFirma(iso) { const d = new Date(iso + "T00:00:00"); return isNaN(d) ? "____ de ____________ de ______" : d.toLocaleDateString("es-ES", { day: "numeric", month: "long", year: "numeric" }); }
+function esOtros(fase) { return sinAcentos(fase).trim() === "otros"; }
+const TXT_DILIGENCIA = "Para hacer constar que el Promotor queda enterado del contenido de la presente Acta y da su conformidad.";
 
 /* PDF */
 function loadJsPDF() { return loadScript("vendor/jspdf.umd.min.js", () => window.jspdf); }
@@ -1073,176 +1123,309 @@ async function construirPdf(o = curObra(), v = curVisita(), lista = apuntesOrden
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF({ unit: "mm", format: "a4" });
   const fu = await fuentes();
+  let FL = "helvetica", FR = "helvetica", SR = "bold";
   if (fu) {
     try {
+      doc.addFileToVFS("Figtree-Light.ttf", bytesBase64(fu.light)); doc.addFont("Figtree-Light.ttf", "FigtreeLight", "normal");
       doc.addFileToVFS("Figtree-Regular.ttf", bytesBase64(fu.normal)); doc.addFont("Figtree-Regular.ttf", "Figtree", "normal");
-      doc.addFileToVFS("Figtree-Bold.ttf", bytesBase64(fu.bold)); doc.addFont("Figtree-Bold.ttf", "Figtree", "bold");
-      PDFFONT = "Figtree";
-    } catch { PDFFONT = "helvetica"; }
+      FL = "FigtreeLight"; FR = "Figtree"; SR = "normal";
+    } catch {}
   }
-  const W = 210, H = 297, M = 18, CW = W - 2 * M, BOTTOM = H - 18;
-  let y = M;
-  const ensure = (hh) => { if (y + hh > BOTTOM) { doc.addPage(); y = M; } };
-  const write = (str, size = 10, style = "normal", gapAfter = 1.5, indent = 0) => {
-    doc.setFont(PDFFONT, style); doc.setFontSize(size);
-    const lh = size * 0.3528 * 1.4;
-    for (const ln of doc.splitTextToSize(String(str || ""), CW - indent)) { ensure(lh); doc.text(ln, M + indent, y + lh * 0.75); y += lh; }
-    y += gapAfter;
+  const W = 210, H = 297, ML = 20, CW = W - 2 * ML, TOP = 44, BOTTOM = 262;
+  const TXT = [90, 90, 90], OSC = [30, 30, 30], GRIS = [155, 155, 155];
+  const FS = 8;
+  const lhDe = (size) => size * 0.3528 * 1.4;
+  let y = TOP;
+  const ensure = (hh) => { if (y + hh > BOTTOM) { doc.addPage(); y = TOP; } };
+  const fuente = (f, size, color) => { if (f === "R") doc.setFont(FR, SR); else doc.setFont(FL, "normal"); doc.setFontSize(size); doc.setTextColor(...color); };
+  const centrado = (txt, size, f, color, yy) => { fuente(f, size, color); doc.text(txt, W / 2, yy, { align: "center" }); };
+
+  // Párrafo con tramos de distinto estilo, justificado (salvo la última línea) y con saltos de página.
+  const parrafo = (segs, { size = FS, justify = true, indent = 0, after = 2.4, align } = {}) => {
+    const items = [];
+    for (const s of segs) String(s.t ?? "").split("\n").forEach((part, i) => {
+      if (i) items.push({ br: true });
+      part.split(/ +/).filter(Boolean).forEach(w => items.push({ w, f: s.f || "L", color: s.color || TXT }));
+    });
+    const maxW = CW - indent;
+    fuente("L", size, TXT); const esp = doc.getTextWidth(" ");
+    const lineas = []; let cur = [], curW = 0;
+    for (const it of items) {
+      if (it.br) { lineas.push({ it: cur, ult: true }); cur = []; curW = 0; continue; }
+      fuente(it.f, size, it.color); it.ancho = doc.getTextWidth(it.w);
+      if (cur.length && curW + esp + it.ancho > maxW) { lineas.push({ it: cur, ult: false }); cur = []; curW = 0; }
+      curW += (cur.length ? esp : 0) + it.ancho; cur.push(it);
+    }
+    lineas.push({ it: cur, ult: true });
+    const lh = lhDe(size);
+    for (const ln of lineas) {
+      ensure(lh);
+      const tot = ln.it.reduce((s, i) => s + i.ancho, 0);
+      const gap = justify && !ln.ult && ln.it.length > 1 ? (maxW - tot) / (ln.it.length - 1) : esp;
+      let x = align === "center" ? ML + (CW - tot - esp * Math.max(0, ln.it.length - 1)) / 2 : ML + indent;
+      for (const it of ln.it) { fuente(it.f, size, it.color); doc.text(it.w, x, y + lh * 0.75); x += it.ancho + gap; }
+      y += lh;
+    }
+    y += after;
   };
-  const rule = () => { ensure(4); doc.setDrawColor(200); doc.setLineWidth(0.2); doc.line(M, y, W - M, y); y += 4; };
-  const heading = (t) => { y += 2; ensure(12); write(t.toUpperCase(), 8.5, "bold", 1); doc.setDrawColor(200); doc.setLineWidth(0.2); doc.line(M, y, W - M, y); y += 3; };
+  const titulo = (txt, before = 7, after = 3.5) => { y += before; ensure(lhDe(8.5) * 4); fuente("R", 8.5, OSC); doc.text(txt.toUpperCase(), ML, y + lhDe(8.5) * 0.75); y += lhDe(8.5) + after; };
 
-  const logo = await logoDoc();
-  if (logo) { const lw = 30, lh = lw * 270 / 600; doc.addImage(logo, "PNG", (W - lw) / 2, y, lw, lh); y += lh + 4; }
-  else {
-    doc.setFont(PDFFONT, "bold"); doc.setFontSize(16); doc.text("nos", W / 2, y + 5, { align: "center" });
-    doc.setFont(PDFFONT, "normal"); doc.setFontSize(6.5); doc.setTextColor(120); doc.text("A R Q U I T E C T U R A", W / 2, y + 9, { align: "center" }); doc.setTextColor(0);
-    y += 14;
-  }
-  rule();
-  write("ACTA DE VISITA DE OBRA", 13, "bold", 2);
-  write(`${fmtFechaLarga(v.fecha)}${v.horario ? "  ·  " + v.horario : ""}`, 10, "normal", 3);
-
-  heading("Datos de la obra");
-  const kv = (l, val) => {
-    if (!val) return;
-    doc.setFontSize(9);
-    const lines = doc.splitTextToSize(val, CW - 58); const lh = 9 * 0.3528 * 1.4;
-    ensure(lh * lines.length);
-    doc.setFont(PDFFONT, "bold"); doc.setTextColor(110); doc.text(l, M, y + lh * 0.75);
-    doc.setFont(PDFFONT, "normal"); doc.setTextColor(0); lines.forEach((ln, i) => doc.text(ln, M + 58, y + lh * 0.75 + i * lh));
-    y += lh * lines.length + 0.8;
+  // Tabla de datos: etiqueta · nombre · NIF · COL (vacíos si no hay dato)
+  const COLS = [ML, ML + 55, ML + 113, ML + 140], ANCH = [53, 56, 25, 30];
+  const fila = (r, labelF = "R") => {
+    const celdas = [r.label || "", r.nombre || "", r.nif ? "NIF: " + r.nif : "", r.col ? "COL: " + r.col : ""];
+    fuente("L", FS, TXT);
+    const partes = celdas.map((c, i) => doc.splitTextToSize(c, ANCH[i]));
+    const lh = lhDe(FS), hh = Math.max(1, ...partes.map(p => p.length)) * lh;
+    ensure(hh);
+    partes.forEach((p, i) => { if (i === 0) fuente(labelF, FS, labelF === "R" ? OSC : TXT); else fuente("L", FS, TXT); p.forEach((ln, j) => doc.text(ln, COLS[i], y + lh * 0.75 + j * lh)); });
+    y += hh + 0.3;
   };
-  OBRA_FIELDS.slice(0, 7).forEach(([k, l]) => kv(l, o[k]));
-  if (OBRA_FIELDS.slice(7).some(([k]) => o[k])) { heading("Dirección facultativa"); OBRA_FIELDS.slice(7).forEach(([k, l]) => kv(l, o[k])); }
-  if (v.asistentes) { heading("Asistentes"); write(v.asistentes, 10); }
-  if (v.estado) { heading("Estado general de la obra"); write(v.estado, 10); }
+  const filas = (rs, labelF) => rs.forEach(r => fila(r, labelF));
+  const subtitulo = (txt) => { y += 4; ensure(lhDe(FS) * 3); fuente("R", FS, OSC); doc.text(txt, ML, y + lhDe(FS) * 0.75); y += lhDe(FS) + 0.3; };
+  const hueco = () => { y += 4; };
 
-  heading("Asuntos tratados en obra");
+  // Portada
+  y = 50;
+  centrado("ACTA DE VISITA DE OBRA", 10.5, "R", OSC, y);
+  if (v.fecha) centrado(fmtFecha(v.fecha), 9, "L", TXT, y + 5);
+  if (v.horario) centrado(v.horario, 7, "L", TXT, y + 10.5);
+  y = 76;
+
+  titulo("Datos de la obra", 0, 1.5);
+  fila({ label: "Obras en curso", nombre: o.nombre });
+  fila({ label: "Emplazamiento", nombre: o.emplazamiento });
+  fila({ label: "Licencia de obra", nombre: o.licencia });
+  hueco();
+  ROLES_OBRA.forEach(([l, k], i) => { filas(filasRol(l, personas(o[k])), "R"); if (i === 1) hueco(); });
+  subtitulo("Dirección facultativa");
+  ROLES_DF.forEach(([l, k]) => filas(filasRol(l, personas(o[k])), "L"));
+
+  const asis = asistentesModelo(o, v);
+  titulo("Asistentes", 10, 1.5);
+  filas(asis.obra, "R");
+  subtitulo("Dirección facultativa");
+  filas(asis.df, "L");
+  if (asis.otros.length) { hueco(); filas(asis.otros, "R"); }
+
+  titulo("Descripción del estado de la obra", 12, 3);
+  String(v.estado || "").split(/\r?\n/).map(s => s.trim()).filter(Boolean).forEach(p => parrafo([{ t: p }]));
+
+  // Asuntos tratados
+  doc.addPage(); y = TOP + 6;
+  titulo("Asuntos tratados durante la visita de obra", 0, 6);
   const grupos = apuntesPorFase(o, lista);
-  for (let i = 0; i < grupos.length; i++) {
-    const [fase, list] = grupos[i];
-    y += 1; write(`${i + 1}. ${fase}`, 11, "bold", 1);
-    const t = textoFase(fase, list, red);
-    if (t) write(t, 10, "normal", 2, 4);
-    const fotos = list.flatMap(a => a.fotos || []);
-    const colW = (CW - 4 - 6) / 2; let col = 0, rowH = 0;
-    for (const f of fotos) {
+  const fotosFase = async (list) => {
+    const colW = (CW - 6) / 2; let col = 0, rowH = 0;
+    for (const f of list.flatMap(a => a.fotos || [])) {
       const im = await imgData(f);
       if (!im) continue;
-      let w = colW, hh = colW * im.h / im.w; if (hh > 75) { hh = 75; w = hh * im.w / im.h; }
+      let w = colW, hh = colW * im.h / im.w; if (hh > 70) { hh = 70; w = hh * im.w / im.h; }
       if (col === 0) { ensure(hh + 4); rowH = 0; }
       else if (y + hh > BOTTOM) { y += rowH + 4; col = 0; ensure(hh + 4); rowH = 0; }
-      doc.addImage(im.data, "JPEG", M + 4 + col * (colW + 6), y, w, hh);
+      doc.addImage(im.data, "JPEG", ML + col * (colW + 6) + (colW - w) / 2, y, w, hh);
       rowH = Math.max(rowH, hh);
       col++; if (col === 2) { y += rowH + 4; col = 0; }
     }
     if (col) y += rowH + 4;
+  };
+  const etiqueta = (lab, vals, color = TXT, labColor = OSC) => parrafo([{ t: lab + ":", f: "R", color: labColor }, { t: vals.join("\n"), color }]);
+  let otros = null;
+  for (const [fase, list] of grupos) {
+    if (esOtros(fase)) { otros = [fase, list]; continue; }
+    const m = faseModelo(fase, list, red);
+    titulo(fase, 4, 2.5);
+    m.cuerpo.forEach(p => parrafo([{ t: p }]));
+    etiqueta("DEFICIENCIA", m.deficiencia);
+    etiqueta("SUBSANACIÓN", m.subsanacion);
+    etiqueta("NOTA", m.nota, GRIS, GRIS);
+    await fotosFase(list);
+  }
+  titulo("Otros", 6, 2.5);
+  if (otros) {
+    const m = faseModelo(otros[0], otros[1], red);
+    [...m.cuerpo, ...m.deficiencia, ...m.subsanacion, ...m.nota].forEach(p => {
+      const vi = /^[-·•–]\s*/.test(p);
+      if (vi || !red[otros[0]]?.trim()) { ensure(lhDe(FS)); fuente("L", FS, TXT); doc.text("-", ML + 1.5, y + lhDe(FS) * 0.75); parrafo([{ t: p.replace(/^[-·•–]\s*/, "") }], { indent: 6, after: 1 }); }
+      else parrafo([{ t: p }]);
+    });
+    await fotosFase(otros[1]);
   }
 
-  y += 8; ensure(36);
-  const firmas = [["El director de la obra", o.director_obra], ["El director de la ejecución", o.director_ejecucion], ["El constructor", o.constructor_obra]];
-  const fw = (CW - 12) / 3;
-  firmas.forEach(([l, n], i) => {
-    const x = M + i * (fw + 6);
-    doc.setFont(PDFFONT, "bold"); doc.setFontSize(8); doc.setTextColor(110); doc.text(doc.splitTextToSize(l.toUpperCase(), fw), x, y + 3);
-    doc.setDrawColor(160); doc.line(x, y + 24, x + fw, y + 24);
-    doc.setFont(PDFFONT, "normal"); doc.setTextColor(0); if (n) doc.text(doc.splitTextToSize(n, fw), x, y + 28);
-  });
+  // Firmas
+  const nombres = (k) => personas(o[k]).map(p => p.nombre).filter(Boolean);
+  y += 14; ensure(75);
+  const firma = (label, ns, cx) => {
+    fuente("L", FS, OSC);
+    const lb = doc.splitTextToSize(label, CW / 2 - 6); lb.forEach((l, i) => doc.text(l, cx, y + i * lhDe(FS), { align: "center" }));
+    fuente("L", FS, GRIS); ns.forEach((n, i) => doc.text(n, cx, y + (lb.length + i) * lhDe(FS), { align: "center" }));
+    return (lb.length + ns.length) * lhDe(FS);
+  };
+  const c1 = ML + CW / 4, c2 = ML + 3 * CW / 4;
+  y += 8;
+  y += Math.max(firma("El Constructor", nombres("constructor_obra"), c1), firma("Los directores de Obra", nombres("director_obra"), c2)) + 24;
+  y += Math.max(firma("El director de la Ejecución de la Obra", nombres("director_ejecucion"), c1), firma("El Coordinador de Seguridad y Salud en fase de ejecución", nombres("coordinador_sys"), c2)) + 26;
+  parrafo([{ t: "Diligencia:", f: "R", color: OSC }, { t: TXT_DILIGENCIA }], { after: 9 });
+  parrafo([{ t: `En ${lugarDe(o) || "______________"} a ${fechaFirma(v.fecha)}.` }], { align: "center", justify: false, after: 9 });
+  const prom = nombres("promotor");
+  parrafo([{ t: prom.length === 1 ? "El promotor" : "Los promotores" }], { align: "center", justify: false, after: 18 });
+  fuente("L", FS, TXT);
+  if (prom.length === 1) doc.text(prom[0], W / 2, y, { align: "center" });
+  else for (let i = 0; i < prom.length; i += 2) { ensure(lhDe(FS) * 2); doc.text(prom[i], ML, y); if (prom[i + 1]) doc.text(prom[i + 1], W - ML, y, { align: "right" }); y += 14; }
 
+  // Logo y pie en todas las páginas
+  const logo = await logoDoc();
   const pages = doc.getNumberOfPages();
   for (let p = 1; p <= pages; p++) {
-    doc.setPage(p); doc.setFont(PDFFONT, "normal"); doc.setFontSize(7.5); doc.setTextColor(130);
-    doc.text(`${o.nombre || ""} · Acta de visita ${fmtFecha(v.fecha)}`, M, H - 10);
-    doc.text(`${p} / ${pages}`, W - M, H - 10, { align: "right" });
+    doc.setPage(p);
+    if (logo) { const lw = 17, lh = lw * 270 / 600; doc.addImage(logo, "PNG", (W - lw) / 2, 22, lw, lh); }
+    else centrado("nos arquitectura", 10, "R", OSC, 27);
+    fuente("L", 6.5, GRIS);
+    const yp = H - 21, lp = 2.9;
+    PIE_ESTUDIO[0].forEach((t, i) => doc.text(t, ML, yp + i * lp));
+    PIE_ESTUDIO[1].forEach((t, i) => doc.text(t, W / 2, yp + i * lp, { align: "center" }));
+    PIE_ESTUDIO[2].forEach((t, i) => doc.text(t, W - ML, yp + i * lp, { align: "right" }));
   }
   return doc.output("blob");
 }
 
-/* Word (.docx) editable, con la misma estructura que el PDF */
+/* Word (.docx) editable, con la misma estructura que el PDF y los huecos listos para rellenar */
 function loadDocx() { return loadScript("vendor/docx.min.js", () => window.docx); }
 
 async function construirDocx(o = curObra(), v = curVisita(), lista = apuntesOrden()) {
   await loadDocx();
   const D = window.docx;
-  const { Document, Packer, Paragraph, TextRun, Table, TableRow, TableCell, WidthType, AlignmentType, ImageRun, BorderStyle, Footer, PageNumber, HeadingLevel } = D;
+  const { Document, Packer, Paragraph, TextRun, Table, TableRow, TableCell, WidthType, AlignmentType, ImageRun, BorderStyle, Footer, Header, TableLayoutType } = D;
   const red = { ...(v.redaccion || {}), ...(v.id === S.route.visitaId ? (S.visitaQueue.redaccion || {}) : {}) };
-  const FONT = "Figtree";
-  const GRIS = "6E6E6E";
-  const sinBorde = { top: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" }, bottom: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" }, left: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" }, right: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" }, insideHorizontal: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" }, insideVertical: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" } };
-  const t = (text, opts = {}) => new TextRun({ text: String(text ?? ""), font: FONT, size: opts.size || 20, bold: !!opts.bold, color: opts.color, characterSpacing: opts.spacing });
-  // Un párrafo por línea, para que en Word se pueda editar cómodamente
-  const parrafos = (texto, opts = {}) => String(texto || "").split(/\r?\n/).map(l => new Paragraph({ children: [t(l, opts)], spacing: { after: 60 }, indent: opts.indent ? { left: opts.indent } : undefined }));
-  const titulo = (txt) => new Paragraph({ children: [t(txt.toUpperCase(), { size: 17, bold: true, color: GRIS, spacing: 20 })], spacing: { before: 280, after: 100 }, border: { bottom: { style: BorderStyle.SINGLE, size: 4, color: "C8C8C8", space: 4 } } });
-  const tablaKV = (pares) => new Table({
-    width: { size: 100, type: WidthType.PERCENTAGE }, borders: sinBorde,
-    rows: pares.map(([l, val]) => new TableRow({ children: [
-      new TableCell({ width: { size: 32, type: WidthType.PERCENTAGE }, children: [new Paragraph({ children: [t(l, { size: 18, bold: true, color: GRIS })] })] }),
-      new TableCell({ width: { size: 68, type: WidthType.PERCENTAGE }, children: parrafos(val, { size: 18 }) })
+  const fu = await fuentes();
+  const FL = fu ? "Figtree Light" : "Calibri Light", FR = fu ? "Figtree" : "Calibri";
+  const TXT = "5A5A5A", OSC = "1E1E1E", GRIS = "9B9B9B";
+  const FS = 16; // 8 pt
+  const ninguno = { style: BorderStyle.NONE, size: 0, color: "FFFFFF" };
+  const sinBorde = { top: ninguno, bottom: ninguno, left: ninguno, right: ninguno, insideHorizontal: ninguno, insideVertical: ninguno };
+  const L = (text, o2 = {}) => new TextRun({ text: String(text ?? ""), font: FL, size: o2.size || FS, color: o2.color || TXT });
+  const R = (text, o2 = {}) => new TextRun({ text: String(text ?? ""), font: FR, size: o2.size || FS, color: o2.color || OSC });
+  const P = (children, o2 = {}) => new Paragraph({ children, alignment: o2.align ?? AlignmentType.JUSTIFIED, spacing: { before: o2.before || 0, after: o2.after ?? 100, line: 276 }, indent: o2.indent, pageBreakBefore: o2.pageBreak, keepNext: o2.keepNext });
+  const titulo = (txt, before = 360, o2 = {}) => P([R(txt.toUpperCase(), { size: 17 })], { before, after: 140, align: AlignmentType.LEFT, keepNext: true, ...o2 });
+  const vacio = (after = 100) => P([L("")], { after });
+
+  // Tablas de datos: 4 columnas fijas (170 mm)
+  const ANCH = [3150, 2900, 1650, 1938];
+  const celda = (run, w) => new TableCell({ width: { size: w, type: WidthType.DXA }, children: [new Paragraph({ spacing: { after: 20 }, children: [run] })] });
+  const tabla = (rs, labelF = "R") => new Table({
+    width: { size: 9638, type: WidthType.DXA }, columnWidths: ANCH, layout: TableLayoutType.FIXED, borders: sinBorde, margins: { left: 0, right: 80, top: 0, bottom: 0 },
+    rows: rs.map(r => new TableRow({ children: [
+      celda(labelF === "R" ? R(r.label || "") : L(r.label || ""), ANCH[0]),
+      celda(L(r.nombre || ""), ANCH[1]),
+      celda(L(r.nif ? "NIF: " + r.nif : ""), ANCH[2]),
+      celda(L(r.col ? "COL: " + r.col : ""), ANCH[3])
     ] }))
   });
+  const subtitulo = (txt) => P([R(txt)], { before: 200, after: 20, align: AlignmentType.LEFT, keepNext: true });
 
-  const logo = await logoDoc();
-  const cabecera = logo
-    ? [new Paragraph({ alignment: AlignmentType.CENTER, spacing: { after: 240 }, border: { bottom: { style: BorderStyle.SINGLE, size: 4, color: "C8C8C8", space: 8 } }, children: [new ImageRun({ type: "png", data: Uint8Array.from(atob(logo.split(",")[1]), c => c.charCodeAt(0)), transformation: { width: 120, height: 54 } })] })]
-    : [new Paragraph({ alignment: AlignmentType.CENTER, children: [t("nos", { size: 32, bold: true })] }),
-       new Paragraph({ alignment: AlignmentType.CENTER, spacing: { after: 240 }, border: { bottom: { style: BorderStyle.SINGLE, size: 4, color: "C8C8C8", space: 8 } }, children: [t("A R Q U I T E C T U R A", { size: 13, color: "787878" })] })];
   const hijos = [
-    ...cabecera,
-    new Paragraph({ heading: HeadingLevel.TITLE, spacing: { after: 60 }, children: [t("ACTA DE VISITA DE OBRA", { size: 26, bold: true })] }),
-    new Paragraph({ spacing: { after: 120 }, children: [t(`${fmtFechaLarga(v.fecha)}${v.horario ? "  ·  " + v.horario : ""}`)] })
+    P([R("ACTA DE VISITA DE OBRA", { size: 21 })], { before: 300, after: 20, align: AlignmentType.CENTER }),
+    P([L(v.fecha ? fmtFecha(v.fecha) : "", { size: 18 })], { after: 20, align: AlignmentType.CENTER }),
+    P([L(v.horario || "", { size: 14 })], { after: 600, align: AlignmentType.CENTER }),
+    titulo("Datos de la obra", 0),
+    tabla([{ label: "Obras en curso", nombre: o.nombre }, { label: "Emplazamiento", nombre: o.emplazamiento }, { label: "Licencia de obra", nombre: o.licencia }]),
+    vacio(),
+    tabla(ROLES_OBRA.slice(0, 2).flatMap(([l, k]) => filasRol(l, personas(o[k])))),
+    vacio(60),
+    tabla(ROLES_OBRA.slice(2).flatMap(([l, k]) => filasRol(l, personas(o[k])))),
+    subtitulo("Dirección facultativa"),
+    tabla(ROLES_DF.flatMap(([l, k]) => filasRol(l, personas(o[k]))), "L")
   ];
+  const asis = asistentesModelo(o, v);
+  hijos.push(titulo("Asistentes", 480), tabla(asis.obra), subtitulo("Dirección facultativa"), tabla(asis.df, "L"));
+  if (asis.otros.length) hijos.push(vacio(60), tabla(asis.otros));
+  hijos.push(titulo("Descripción del estado de la obra", 600));
+  const est = String(v.estado || "").split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  (est.length ? est : [""]).forEach(p => hijos.push(P([L(p)])));
 
-  hijos.push(titulo("Datos de la obra"));
-  const datos = OBRA_FIELDS.slice(0, 7).filter(([k]) => o[k]).map(([k, l]) => [l, o[k]]);
-  if (datos.length) hijos.push(tablaKV(datos));
-  const df = OBRA_FIELDS.slice(7).filter(([k]) => o[k]).map(([k, l]) => [l, o[k]]);
-  if (df.length) { hijos.push(titulo("Dirección facultativa")); hijos.push(tablaKV(df)); }
-  hijos.push(titulo("Asistentes"));
-  hijos.push(...parrafos(v.asistentes || " "));
-  hijos.push(titulo("Estado general de la obra"));
-  hijos.push(...parrafos(v.estado || " "));
-
-  hijos.push(titulo("Asuntos tratados en obra"));
-  const grupos = apuntesPorFase(o, lista);
-  for (let i = 0; i < grupos.length; i++) {
-    const [fase, list] = grupos[i];
-    hijos.push(new Paragraph({ spacing: { before: 200, after: 80 }, children: [t(`${i + 1}. ${fase}`, { size: 22, bold: true })] }));
-    hijos.push(...parrafos(textoFase(fase, list, red) || " ", { indent: 280 }));
-    // Fotos en una tabla de 2 columnas
+  // Asuntos tratados
+  hijos.push(titulo("Asuntos tratados durante la visita de obra", 0, { pageBreak: true }));
+  const fotosFase = async (list) => {
     const imgs = [];
     for (const f of list.flatMap(a => a.fotos || [])) {
       const im = await imgData(f);
       if (!im) continue;
       const bin = Uint8Array.from(atob(im.data.split(",")[1]), c => c.charCodeAt(0));
-      let w = 300, hh = Math.round(300 * im.h / im.w); if (hh > 280) { hh = 280; w = Math.round(280 * im.w / im.h); }
+      let w = 300, hh = Math.round(300 * im.h / im.w); if (hh > 260) { hh = 260; w = Math.round(260 * im.w / im.h); }
       imgs.push(new ImageRun({ type: "jpg", data: bin, transformation: { width: w, height: hh } }));
     }
-    if (imgs.length) {
-      const filas = [];
-      for (let k = 0; k < imgs.length; k += 2) filas.push(new TableRow({ children: [0, 1].map(j => new TableCell({ width: { size: 50, type: WidthType.PERCENTAGE }, children: [new Paragraph({ alignment: AlignmentType.CENTER, spacing: { before: 80, after: 80 }, children: imgs[k + j] ? [imgs[k + j]] : [] })] })) }));
-      hijos.push(new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, borders: sinBorde, rows: filas }));
-    }
+    if (!imgs.length) return;
+    const filas = [];
+    for (let k = 0; k < imgs.length; k += 2) filas.push(new TableRow({ cantSplit: true, children: [0, 1].map(j => new TableCell({ width: { size: 4819, type: WidthType.DXA }, children: [new Paragraph({ alignment: AlignmentType.CENTER, spacing: { before: 80, after: 80 }, children: imgs[k + j] ? [imgs[k + j]] : [] })] })) }));
+    hijos.push(new Table({ width: { size: 9638, type: WidthType.DXA }, columnWidths: [4819, 4819], layout: TableLayoutType.FIXED, borders: sinBorde, rows: filas }));
+  };
+  const etiqueta = (lab, vals, gris) => {
+    const runs = [R(lab + ":", gris ? { color: GRIS } : {}), L(" ", gris ? { color: GRIS } : {})];
+    (vals.length ? vals : [""]).forEach((t, i) => { if (i) runs.push(new TextRun({ break: 1 })); runs.push(L(t, gris ? { color: GRIS } : {})); });
+    hijos.push(P(runs, { after: 140 }));
+  };
+  let otros = null;
+  for (const [fase, list] of apuntesPorFase(o, lista)) {
+    if (esOtros(fase)) { otros = [fase, list]; continue; }
+    const m = faseModelo(fase, list, red);
+    hijos.push(titulo(fase, 360));
+    (m.cuerpo.length ? m.cuerpo : [""]).forEach(p => hijos.push(P([L(p)], { after: 140 })));
+    etiqueta("DEFICIENCIA", m.deficiencia);
+    etiqueta("SUBSANACIÓN", m.subsanacion);
+    etiqueta("NOTA", m.nota, true);
+    await fotosFase(list);
   }
+  hijos.push(titulo("Otros", 480));
+  const vineta = (t) => P([L("-\t" + t)], { after: 40, indent: { left: 340, hanging: 340 } });
+  if (otros) {
+    const m = faseModelo(otros[0], otros[1], red);
+    const items = [...m.cuerpo, ...m.deficiencia, ...m.subsanacion, ...m.nota];
+    items.forEach(p => { if (/^[-·•–]\s*/.test(p) || !red[otros[0]]?.trim()) hijos.push(vineta(p.replace(/^[-·•–]\s*/, ""))); else hijos.push(P([L(p)], { after: 140 })); });
+    await fotosFase(otros[1]);
+  } else hijos.push(vineta(""));
 
-  hijos.push(new Paragraph({ spacing: { before: 480 }, children: [] }));
-  const firmas = [["El director de la obra", o.director_obra], ["El director de la ejecución", o.director_ejecucion], ["El constructor", o.constructor_obra]];
-  hijos.push(new Table({
-    width: { size: 100, type: WidthType.PERCENTAGE }, borders: sinBorde,
-    rows: [new TableRow({ children: firmas.map(([l, n]) => new TableCell({ width: { size: 33, type: WidthType.PERCENTAGE }, children: [
-      new Paragraph({ spacing: { after: 900 }, children: [t(l.toUpperCase(), { size: 16, bold: true, color: GRIS })] }),
-      new Paragraph({ border: { top: { style: BorderStyle.SINGLE, size: 4, color: "A0A0A0", space: 4 } }, children: [t(n || "", { size: 18 })] })
-    ] })) })]
-  }));
+  // Firmas
+  const nombres = (k) => personas(o[k]).map(p => p.nombre).filter(Boolean);
+  const firma = (label, ns, juntas) => new TableCell({ width: { size: 4819, type: WidthType.DXA }, children: [
+    new Paragraph({ alignment: AlignmentType.CENTER, keepNext: juntas, spacing: { before: 1100, after: 0 }, children: [L(label, { color: OSC })] }),
+    ...(ns.length ? ns : [""]).map(n => new Paragraph({ alignment: AlignmentType.CENTER, keepNext: juntas, spacing: { after: 0 }, children: [L(n, { color: GRIS })] }))
+  ] });
+  hijos.push(new Table({ width: { size: 9638, type: WidthType.DXA }, columnWidths: [4819, 4819], layout: TableLayoutType.FIXED, borders: sinBorde, rows: [
+    new TableRow({ cantSplit: true, children: [firma("El Constructor", nombres("constructor_obra"), true), firma("Los directores de Obra", nombres("director_obra"), true)] }),
+    new TableRow({ cantSplit: true, children: [firma("El director de la Ejecución de la Obra", nombres("director_ejecucion")), firma("El Coordinador de Seguridad y Salud en fase de ejecución", nombres("coordinador_sys"))] })
+  ] }));
+  const prom = nombres("promotor");
+  hijos.push(
+    P([R("Diligencia:"), L(" " + TXT_DILIGENCIA)], { before: 1300, after: 500 }),
+    P([L(`En ${lugarDe(o) || "______________"} a ${fechaFirma(v.fecha)}.`)], { align: AlignmentType.CENTER, after: 500 }),
+    P([L(prom.length === 1 ? "El promotor" : "Los promotores")], { align: AlignmentType.CENTER, after: 900 })
+  );
+  const pares = []; for (let i = 0; i < Math.max(2, prom.length); i += 2) pares.push([prom[i] || "", prom[i + 1] || ""]);
+  if (prom.length === 1) hijos.push(P([L(prom[0])], { align: AlignmentType.CENTER }));
+  else hijos.push(new Table({ width: { size: 9638, type: WidthType.DXA }, columnWidths: [4819, 4819], layout: TableLayoutType.FIXED, borders: sinBorde, rows: pares.map(([a, b]) => new TableRow({ children: [
+    new TableCell({ width: { size: 4819, type: WidthType.DXA }, children: [new Paragraph({ spacing: { after: 500 }, children: [L(a)] })] }),
+    new TableCell({ width: { size: 4819, type: WidthType.DXA }, children: [new Paragraph({ alignment: AlignmentType.RIGHT, spacing: { after: 500 }, children: [L(b)] })] })
+  ] })) }));
 
-  const fu = await fuentes();
+  // Cabecera (logo) y pie del estudio en todas las páginas
+  const logo = await logoDoc();
+  const cabecera = new Header({ children: [new Paragraph({ alignment: AlignmentType.CENTER, children: logo
+    ? [new ImageRun({ type: "png", data: Uint8Array.from(atob(logo.split(",")[1]), c => c.charCodeAt(0)), transformation: { width: 64, height: 29 } })]
+    : [R("nos arquitectura", { size: 20 })] })] });
+  const piePar = (lineas, align) => new Paragraph({ alignment: align, spacing: { after: 0 }, children: lineas.flatMap((t, i) => i ? [new TextRun({ break: 1 }), L(t, { size: 13, color: GRIS })] : [L(t, { size: 13, color: GRIS })]) });
+  const pie = new Footer({ children: [new Table({ width: { size: 9638, type: WidthType.DXA }, columnWidths: [3213, 3212, 3213], layout: TableLayoutType.FIXED, borders: sinBorde, rows: [new TableRow({ children: [
+    new TableCell({ width: { size: 3213, type: WidthType.DXA }, children: [piePar(PIE_ESTUDIO[0], AlignmentType.LEFT)] }),
+    new TableCell({ width: { size: 3212, type: WidthType.DXA }, children: [piePar(PIE_ESTUDIO[1], AlignmentType.CENTER)] }),
+    new TableCell({ width: { size: 3213, type: WidthType.DXA }, children: [piePar(PIE_ESTUDIO[2], AlignmentType.RIGHT)] })
+  ] })] })] });
+
   const doc = new Document({
-    fonts: fu ? [{ name: "Figtree", data: fu.normal, characterSet: D.CharacterSet.ANSI }] : undefined,
+    fonts: fu ? [{ name: "Figtree Light", data: fu.light, characterSet: D.CharacterSet.ANSI }, { name: "Figtree", data: fu.normal, characterSet: D.CharacterSet.ANSI }] : undefined,
     creator: "nos arquitectura", title: `Acta de visita ${o.nombre || ""} ${fmtFecha(v.fecha)}`,
-    styles: { default: { document: { run: { font: FONT, size: 20 } } } },
+    styles: { default: { document: { run: { font: FL, size: FS, color: TXT } } } },
     sections: [{
-      properties: { page: { margin: { top: 1020, bottom: 1020, left: 1020, right: 1020 } } },
-      footers: { default: new Footer({ children: [new Paragraph({ children: [t(`${o.nombre || ""} · Acta de visita ${fmtFecha(v.fecha)}    `, { size: 15, color: "828282" }), new TextRun({ children: [PageNumber.CURRENT, " / ", PageNumber.TOTAL_PAGES], font: FONT, size: 15, color: "828282" })] })] }) },
+      properties: { page: { size: { width: 11906, height: 16838 }, margin: { top: 2490, bottom: 1980, left: 1134, right: 1134, header: 1250, footer: 850 } } },
+      headers: { default: cabecera }, footers: { default: pie },
       children: hijos
     }]
   });
