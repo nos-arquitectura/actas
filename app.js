@@ -1025,6 +1025,15 @@ function logoDoc() {
   return logoP;
 }
 
+/* Tipografía en PDF y Word (Figtree, licencia OFL) */
+let PDFFONT = "helvetica";
+let fuentesP;
+function fuentes() {
+  fuentesP ||= Promise.all(["400", "700"].map(w => fetch(`fonts/figtree-${w}.ttf`).then(r => r.ok ? r.arrayBuffer() : null))).then(([n, b]) => (n && b) ? { normal: new Uint8Array(n), bold: new Uint8Array(b) } : null).catch(() => null);
+  return fuentesP;
+}
+function bytesBase64(u8) { let s = ""; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); }
+
 /* PDF */
 function loadJsPDF() { return loadScript("vendor/jspdf.umd.min.js", () => window.jspdf); }
 async function imgData(f) {
@@ -1049,11 +1058,19 @@ async function construirPdf(o = curObra(), v = curVisita(), lista = apuntesOrden
   const red = { ...(v.redaccion || {}), ...(v.id === S.route.visitaId ? (S.visitaQueue.redaccion || {}) : {}) };
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF({ unit: "mm", format: "a4" });
+  const fu = await fuentes();
+  if (fu) {
+    try {
+      doc.addFileToVFS("Figtree-Regular.ttf", bytesBase64(fu.normal)); doc.addFont("Figtree-Regular.ttf", "Figtree", "normal");
+      doc.addFileToVFS("Figtree-Bold.ttf", bytesBase64(fu.bold)); doc.addFont("Figtree-Bold.ttf", "Figtree", "bold");
+      PDFFONT = "Figtree";
+    } catch { PDFFONT = "helvetica"; }
+  }
   const W = 210, H = 297, M = 18, CW = W - 2 * M, BOTTOM = H - 18;
   let y = M;
   const ensure = (hh) => { if (y + hh > BOTTOM) { doc.addPage(); y = M; } };
   const write = (str, size = 10, style = "normal", gapAfter = 1.5, indent = 0) => {
-    doc.setFont("helvetica", style); doc.setFontSize(size);
+    doc.setFont(PDFFONT, style); doc.setFontSize(size);
     const lh = size * 0.3528 * 1.4;
     for (const ln of doc.splitTextToSize(String(str || ""), CW - indent)) { ensure(lh); doc.text(ln, M + indent, y + lh * 0.75); y += lh; }
     y += gapAfter;
@@ -1064,8 +1081,8 @@ async function construirPdf(o = curObra(), v = curVisita(), lista = apuntesOrden
   const logo = await logoDoc();
   if (logo) { const lw = 30, lh = lw * 270 / 600; doc.addImage(logo, "PNG", (W - lw) / 2, y, lw, lh); y += lh + 4; }
   else {
-    doc.setFont("helvetica", "bold"); doc.setFontSize(16); doc.text("nos", W / 2, y + 5, { align: "center" });
-    doc.setFont("helvetica", "normal"); doc.setFontSize(6.5); doc.setTextColor(120); doc.text("A R Q U I T E C T U R A", W / 2, y + 9, { align: "center" }); doc.setTextColor(0);
+    doc.setFont(PDFFONT, "bold"); doc.setFontSize(16); doc.text("nos", W / 2, y + 5, { align: "center" });
+    doc.setFont(PDFFONT, "normal"); doc.setFontSize(6.5); doc.setTextColor(120); doc.text("A R Q U I T E C T U R A", W / 2, y + 9, { align: "center" }); doc.setTextColor(0);
     y += 14;
   }
   rule();
@@ -1078,8 +1095,8 @@ async function construirPdf(o = curObra(), v = curVisita(), lista = apuntesOrden
     doc.setFontSize(9);
     const lines = doc.splitTextToSize(val, CW - 58); const lh = 9 * 0.3528 * 1.4;
     ensure(lh * lines.length);
-    doc.setFont("helvetica", "bold"); doc.setTextColor(110); doc.text(l, M, y + lh * 0.75);
-    doc.setFont("helvetica", "normal"); doc.setTextColor(0); lines.forEach((ln, i) => doc.text(ln, M + 58, y + lh * 0.75 + i * lh));
+    doc.setFont(PDFFONT, "bold"); doc.setTextColor(110); doc.text(l, M, y + lh * 0.75);
+    doc.setFont(PDFFONT, "normal"); doc.setTextColor(0); lines.forEach((ln, i) => doc.text(ln, M + 58, y + lh * 0.75 + i * lh));
     y += lh * lines.length + 0.8;
   };
   OBRA_FIELDS.slice(0, 7).forEach(([k, l]) => kv(l, o[k]));
@@ -1114,14 +1131,14 @@ async function construirPdf(o = curObra(), v = curVisita(), lista = apuntesOrden
   const fw = (CW - 12) / 3;
   firmas.forEach(([l, n], i) => {
     const x = M + i * (fw + 6);
-    doc.setFont("helvetica", "bold"); doc.setFontSize(8); doc.setTextColor(110); doc.text(doc.splitTextToSize(l.toUpperCase(), fw), x, y + 3);
+    doc.setFont(PDFFONT, "bold"); doc.setFontSize(8); doc.setTextColor(110); doc.text(doc.splitTextToSize(l.toUpperCase(), fw), x, y + 3);
     doc.setDrawColor(160); doc.line(x, y + 24, x + fw, y + 24);
-    doc.setFont("helvetica", "normal"); doc.setTextColor(0); if (n) doc.text(doc.splitTextToSize(n, fw), x, y + 28);
+    doc.setFont(PDFFONT, "normal"); doc.setTextColor(0); if (n) doc.text(doc.splitTextToSize(n, fw), x, y + 28);
   });
 
   const pages = doc.getNumberOfPages();
   for (let p = 1; p <= pages; p++) {
-    doc.setPage(p); doc.setFont("helvetica", "normal"); doc.setFontSize(7.5); doc.setTextColor(130);
+    doc.setPage(p); doc.setFont(PDFFONT, "normal"); doc.setFontSize(7.5); doc.setTextColor(130);
     doc.text(`${o.nombre || ""} · Acta de visita ${fmtFecha(v.fecha)}`, M, H - 10);
     doc.text(`${p} / ${pages}`, W - M, H - 10, { align: "right" });
   }
@@ -1136,7 +1153,7 @@ async function construirDocx(o = curObra(), v = curVisita(), lista = apuntesOrde
   const D = window.docx;
   const { Document, Packer, Paragraph, TextRun, Table, TableRow, TableCell, WidthType, AlignmentType, ImageRun, BorderStyle, Footer, PageNumber, HeadingLevel } = D;
   const red = { ...(v.redaccion || {}), ...(v.id === S.route.visitaId ? (S.visitaQueue.redaccion || {}) : {}) };
-  const FONT = "Helvetica";
+  const FONT = "Figtree";
   const GRIS = "6E6E6E";
   const sinBorde = { top: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" }, bottom: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" }, left: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" }, right: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" }, insideHorizontal: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" }, insideVertical: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" } };
   const t = (text, opts = {}) => new TextRun({ text: String(text ?? ""), font: FONT, size: opts.size || 20, bold: !!opts.bold, color: opts.color, characterSpacing: opts.spacing });
@@ -1204,7 +1221,9 @@ async function construirDocx(o = curObra(), v = curVisita(), lista = apuntesOrde
     ] })) })]
   }));
 
+  const fu = await fuentes();
   const doc = new Document({
+    fonts: fu ? [{ name: "Figtree", data: fu.normal, characterSet: D.CharacterSet.ANSI }] : undefined,
     creator: "nos arquitectura", title: `Acta de visita ${o.nombre || ""} ${fmtFecha(v.fecha)}`,
     styles: { default: { document: { run: { font: FONT, size: 20 } } } },
     sections: [{

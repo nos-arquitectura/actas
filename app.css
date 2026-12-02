@@ -1,3 +1,7 @@
+/* Tipografía Figtree (licencia SIL OFL, libre para web: fonts/OFL-Figtree.txt) */
+@font-face { font-family: "Figtree"; src: url("fonts/figtree-400.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "Figtree"; src: url("fonts/figtree-500.woff2") format("woff2"); font-weight: 500; font-display: swap; }
+@font-face { font-family: "Figtree"; src: url("fonts/figtree-700.woff2") format("woff2"); font-weight: 600 700; font-display: swap; }
 /* Layout: una columna de 720px, marca centrada arriba, navegación fija; pensada para el móvil en obra. */
 :root {
   color-scheme: light;
@@ -15,7 +19,7 @@
   --ok-soft: #e3efe8;
   --rec: #c8372b;
   --shade: rgba(0,0,0,.9);
-  --font: "Helvetica Neue", -apple-system, BlinkMacSystemFont, Arial, sans-serif;
+  --font: "Figtree", "Helvetica Neue", -apple-system, BlinkMacSystemFont, Arial, sans-serif;
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--font); font-size: 15px; line-height: 1.45; -webkit-tap-highlight-color: transparent; }
