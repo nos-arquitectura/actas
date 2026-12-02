@@ -164,3 +164,19 @@ end $$;
 revoke execute on function public.es_miembro() from anon;
 revoke execute on function public.puede_editar() from anon;
 revoke execute on function public.alta_miembro() from anon, authenticated;
+
+-- ---------- permisos de acceso a la API (algunos proyectos nuevos no los dan por defecto) ----------
+grant usage on schema public to anon, authenticated;
+grant select, insert, update, delete on public.miembros, public.obras, public.visitas, public.apuntes to authenticated;
+grant execute on function public.es_miembro(), public.puede_editar() to authenticated;
+
+-- ---------- usuarios creados antes de instalar este esquema: darlos de alta como miembros ----------
+insert into public.miembros (user_id, email, nombre)
+select id, email, split_part(email, '@', 1) from auth.users
+on conflict (user_id) do nothing;
+
+-- ---------- comprobación final (debe mostrar 4 tablas y los usuarios dados de alta) ----------
+select
+  (select count(*) from information_schema.tables where table_schema = 'public' and table_name in ('miembros','obras','visitas','apuntes')) as tablas,
+  (select count(*) from storage.buckets where id = 'adjuntos') as almacen,
+  (select string_agg(email || ' (' || rol || ')', ', ') from public.miembros) as miembros;

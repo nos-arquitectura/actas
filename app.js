@@ -138,7 +138,9 @@ async function arrancarDatos() {
     suscribirCambios();
     render();
   } catch (e) {
-    S.loadError = "No se pudieron cargar las obras. Comprueba la conexión y vuelve a abrir la aplicación.";
+    console.error(e);
+    const det = [e?.code, e?.message].filter(Boolean).join(" · ");
+    S.loadError = "No se pudieron cargar las obras. Comprueba la conexión y vuelve a abrir la aplicación." + (det ? ` (Detalle: ${det})` : "");
     render();
   } finally { arrancando = false; }
 }
