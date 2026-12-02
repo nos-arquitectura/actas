@@ -343,6 +343,8 @@ function viewNuevaClave() {
       await arrancarDatos(); render();
     } catch (e) { ok.disabled = false; msg.textContent = /different|same/i.test(e?.message || "") ? "Usa una contraseña distinta de la anterior." : "No se pudo guardar. Prueba con otra contraseña más larga."; }
   });
+  const cancelar = S.needPassword === "cambio" ? h("button", { type: "button", class: "btn btn-secondary btn-block", style: "margin-top:10px", onclick: () => { S.needPassword = null; render(); } }, "Cancelar") : null;
+  if (cancelar) form.append(cancelar);
   return [topnav(invite ? "Activa tu cuenta" : "Contraseña nueva"), form];
 }
 
@@ -360,7 +362,8 @@ function viewObras() {
     out.push(h("button", { class: "btn btn-secondary btn-block", style: "margin-top:20px", onclick: () => go("importar") }, "Importar obra desde el portal anterior (ZIP)"));
     out.push(h("button", { class: "fab", "aria-label": "Nueva obra", onclick: () => go("nueva-obra") }, "+"));
   }
-  out.push(h("p", { class: "foot" }, S.me?.nombre ? `Has entrado como ${S.me.nombre}` : ""));
+  out.push(h("p", { class: "foot" }, S.me?.nombre ? `Has entrado como ${S.me.nombre} · ` : "",
+    h("button", { class: "btn-link", style: "padding:0;font-size:inherit;text-decoration:underline", onclick: () => { S.needPassword = "cambio"; render(); } }, "Cambiar contraseña")));
   return out;
 }
 

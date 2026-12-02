@@ -19,7 +19,7 @@ Los datos, fotos y audios se guardan en Supabase; la web se publica gratis con G
 
 1. **Supabase**: crear el proyecto y ejecutar `supabase/schema.sql` (SQL Editor > New query > pegar > Run).
 2. **Desactivar altas públicas**: Authentication > Sign In / Providers > desactivar "Allow new users to sign up".
-3. **URLs de acceso**: Authentication > URL Configuration > *Site URL* = `https://rickmarce.github.io/nos-actas/` y añadir esa misma dirección en *Redirect URLs*.
+3. **URLs de acceso**: Authentication > URL Configuration > *Site URL* = `https://nos-arquitectura.github.io/actas/` y añadir esa misma dirección en *Redirect URLs*.
 4. **Conectar la web**: en `config.js`, poner la *Project URL* y la clave *anon / publishable* (Project Settings > API). Ambas son públicas por diseño; la seguridad la ponen el inicio de sesión y las reglas RLS.
 5. **Primer usuario**: Authentication > Users > Invite user con tu correo. Al abrir el enlace del correo, eliges nombre y contraseña.
    Después, en SQL Editor: `update miembros set rol = 'admin' where email = 'tu@correo';`
