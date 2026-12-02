@@ -174,6 +174,24 @@ begin
   end if;
 end $$;
 
+-- ---------- personas habituales del estudio (igual que supabase/personas_estudio.sql; los datos se añaden aparte) ----------
+create table if not exists public.personas_estudio (
+  id uuid primary key default gen_random_uuid(),
+  nombre text not null,
+  nif text default '',
+  col text default '',
+  roles jsonb not null default '[]'::jsonb,
+  orden int not null default 0,
+  creada timestamptz not null default now()
+);
+
+alter table public.personas_estudio enable row level security;
+drop policy if exists personas_estudio_ver on public.personas_estudio;
+create policy personas_estudio_ver on public.personas_estudio for select to authenticated using (public.es_miembro());
+drop policy if exists personas_estudio_editar on public.personas_estudio;
+create policy personas_estudio_editar on public.personas_estudio for all to authenticated using (public.puede_editar()) with check (public.puede_editar());
+
+
 -- ---------- permisos de acceso a la API (algunos proyectos nuevos no los dan por defecto) ----------
 -- (Lo mismo que supabase/permisos.sql; necesario en proyectos creados desde finales de 2026.)
 grant usage on schema public to anon, authenticated, service_role;

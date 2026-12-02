@@ -160,3 +160,6 @@ input[type=email], input[type=password] { width: 100%; background: var(--panel2)
 .rec-timer { font-variant-numeric: tabular-nums; }
 .btn.recording { background: var(--rec); border-color: var(--rec); color: #fff; }
 .foot { text-align: center; font-size: 11.5px; color: var(--muted); margin-top: 36px; }
+
+.chips.estudio { margin-top: 10px; gap: 6px; }
+.chips.estudio:empty { display: none; }

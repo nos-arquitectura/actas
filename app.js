@@ -153,6 +153,7 @@ async function arrancarDatos() {
     if (!S.me) { S.loadError = "Tu usuario no está dado de alta en el equipo. Pide a quien administra la aplicación que te invite."; render(); return; }
     S.readOnly = S.me.rol === "lector";
     await cargarObras();
+    await cargarEstudio();
     S.loaded = true; S.loadError = null;
     suscribirCambios();
     render();
@@ -172,6 +173,12 @@ async function cargarObras() {
     const { visitas, ...rest } = o;
     return [o.id, { ...rest, nVisitas: fechas.length, ultimaVisita: fechas[fechas.length - 1] || "" }];
   }));
+}
+// Personas habituales del estudio (proyectistas…), guardadas en la base de datos para no publicar sus datos.
+// Si la tabla aún no existe (supabase/personas_estudio.sql sin ejecutar), simplemente no hay sugerencias.
+async function cargarEstudio() {
+  try { S.estudio = (await q(S.sb.from("personas_estudio").select("*").order("orden", { ascending: true }))) || []; }
+  catch { S.estudio = []; }
 }
 async function cargarVisitas(obraId) {
   const rows = await q(S.sb.from("visitas").select("*, apuntes(count)").eq("obra_id", obraId).order("fecha", { ascending: false }).limit(500));
@@ -423,13 +430,22 @@ function viewObraForm(obraId) {
       } }, ROL_CORTO[k]))),
       S.readOnly ? null : h("button", { type: "button", class: "btn-link quitar", onclick: () => { lista.splice(lista.indexOf(p), 1); pintar(); } }, "Quitar persona"));
   };
-  const pintar = () => box.replaceChildren(...(lista.length ? lista.map(personaEl) : [h("p", { class: "hint", style: "margin:0" }, "Aún no hay personas.")]));
+  const estudioBox = h("div", { class: "chips estudio" });
+  const pintarEstudio = () => {
+    const libres = (S.estudio || []).filter(e => e.nombre && !lista.some(p => sinAcentos(p.nombre).trim() === sinAcentos(e.nombre).trim()));
+    estudioBox.replaceChildren(...(libres.length && !S.readOnly ? [h("span", { class: "hint", style: "margin:0;align-self:center" }, "Del estudio:"), ...libres.map(e => h("button", { type: "button", class: "chip add", onclick: () => {
+      lista.push({ id: uuid(), nombre: e.nombre || "", nif: e.nif || "", col: e.col || "", roles: Array.isArray(e.roles) ? e.roles.filter(k => ROLES.some(([, r]) => r === k)) : [] });
+      pintar();
+    } }, "+ " + e.nombre))] : []));
+  };
+  const pintar = () => { box.replaceChildren(...(lista.length ? lista.map(personaEl) : [h("p", { class: "hint", style: "margin:0" }, "Aún no hay personas.")])); pintarEstudio(); };
   pintar();
   out.push(h("div", { class: "card" },
     h("h2", { class: "section" }, "Datos de la obra"), OBRA_FIELDS.slice(0, 3).map(field),
     h("h2", { class: "section" }, "Personas de la obra"),
     h("p", { class: "hint", style: "margin-top:0" }, "Promotor, proyectista, constructor, dirección facultativa… con su NIF y nº de colegiado. Marca su papel (puede tener varios). En cada visita solo tendrás que marcar quién asiste."),
     box,
+    estudioBox,
     S.readOnly ? null : h("button", { type: "button", class: "btn btn-secondary btn-sm", style: "margin-top:10px", onclick: () => {
       lista.push({ id: uuid(), nombre: "", nif: "", col: "", roles: [] }); pintar(); box.lastElementChild?.querySelector("input")?.focus();
     } }, "+ Añadir persona")));
@@ -1221,8 +1237,11 @@ function faseModelo(fase, list, red) {
   for (const k of ["deficiencia", "subsanacion", "nota"]) if (typeof r[k] === "string" && r[k].trim()) m[k] = r[k].trim().split(/\r?\n/).map(t => t.trim()).filter(Boolean);
   return m;
 }
-function lugarDe(o) { return /\b\d{5}\s+([^,\n(]+)/.exec(o.emplazamiento || "")?.[1]?.trim() || ""; }
-function fechaFirma(iso) { const d = new Date(iso + "T00:00:00"); return isNaN(d) ? "____ de ____________ de ______" : d.toLocaleDateString("es-ES", { day: "numeric", month: "long", year: "numeric" }); }
+// Lo que no se sabe no se inventa: "XXX" para completarlo en Word.
+const XXX = "XXX";
+function horarioActa(hh) { const t = String(hh || "").trim(); return !t ? XXX : /[–-]\s*$/.test(t) ? t.replace(/\s*[–-]\s*$/, " – " + XXX) : t; }
+function fechaActa(iso) { return iso ? fmtFecha(iso) : XXX; }
+const TXT_LUGAR_FECHA = `En ${XXX} a ${XXX}.`;
 function esOtros(fase) { return sinAcentos(fase).trim() === "otros"; }
 const TXT_DILIGENCIA = "Para hacer constar que el Promotor queda enterado del contenido de la presente Acta y da su conformidad.";
 
@@ -1316,8 +1335,8 @@ async function construirPdf(o = curObra(), v = curVisita(), lista = apuntesOrden
   // Portada
   y = 50;
   centrado("ACTA DE VISITA DE OBRA", 10.5, "R", OSC, y);
-  if (v.fecha) centrado(fmtFecha(v.fecha), 9, "L", TXT, y + 5);
-  if (v.horario) centrado(v.horario, 7, "L", TXT, y + 10.5);
+  centrado(fechaActa(v.fecha), 9, "L", TXT, y + 5);
+  centrado(horarioActa(v.horario), 7, "L", TXT, y + 10.5);
   y = 76;
 
   titulo("Datos de la obra", 0, 1.5);
@@ -1394,7 +1413,7 @@ async function construirPdf(o = curObra(), v = curVisita(), lista = apuntesOrden
   y += Math.max(firma("El Constructor", nombres("constructor_obra"), c1), firma("Los directores de Obra", nombres("director_obra"), c2)) + 24;
   y += Math.max(firma("El director de la Ejecución de la Obra", nombres("director_ejecucion"), c1), firma("El Coordinador de Seguridad y Salud en fase de ejecución", nombres("coordinador_sys"), c2)) + 26;
   parrafo([{ t: "Diligencia:", f: "R", color: OSC }, { t: TXT_DILIGENCIA }], { after: 9 });
-  parrafo([{ t: `En ${lugarDe(o) || "______________"} a ${fechaFirma(v.fecha)}.` }], { align: "center", justify: false, after: 9 });
+  parrafo([{ t: TXT_LUGAR_FECHA }], { align: "center", justify: false, after: 9 });
   const prom = nombres("promotor");
   parrafo([{ t: prom.length === 1 ? "El promotor" : "Los promotores" }], { align: "center", justify: false, after: 18 });
   fuente("L", FS, TXT);
@@ -1453,8 +1472,8 @@ async function construirDocx(o = curObra(), v = curVisita(), lista = apuntesOrde
 
   const hijos = [
     P([R("ACTA DE VISITA DE OBRA", { size: 21 })], { before: 300, after: 20, align: AlignmentType.CENTER }),
-    P([L(v.fecha ? fmtFecha(v.fecha) : "", { size: 18 })], { after: 20, align: AlignmentType.CENTER }),
-    P([L(v.horario || "", { size: 14 })], { after: 600, align: AlignmentType.CENTER }),
+    P([L(fechaActa(v.fecha), { size: 18 })], { after: 20, align: AlignmentType.CENTER }),
+    P([L(horarioActa(v.horario), { size: 14 })], { after: 600, align: AlignmentType.CENTER }),
     titulo("Datos de la obra", 0),
     tabla([{ label: "Obras en curso", nombre: o.nombre }, { label: "Emplazamiento", nombre: o.emplazamiento }, { label: "Licencia de obra", nombre: o.licencia }]),
     vacio(),
@@ -1525,7 +1544,7 @@ async function construirDocx(o = curObra(), v = curVisita(), lista = apuntesOrde
   const prom = nombres("promotor");
   hijos.push(
     P([R("Diligencia:"), L(" " + TXT_DILIGENCIA)], { before: 1300, after: 500 }),
-    P([L(`En ${lugarDe(o) || "______________"} a ${fechaFirma(v.fecha)}.`)], { align: AlignmentType.CENTER, after: 500 }),
+    P([L(TXT_LUGAR_FECHA)], { align: AlignmentType.CENTER, after: 500 }),
     P([L(prom.length === 1 ? "El promotor" : "Los promotores")], { align: AlignmentType.CENTER, after: 900 })
   );
   const pares = []; for (let i = 0; i < Math.max(2, prom.length); i += 2) pares.push([prom[i] || "", prom[i + 1] || ""]);
