@@ -583,7 +583,7 @@ function viewVisita(obraId, visitaId) {
   root.append(h("div", { id: "entries" }));
 
   const acta = h("div", { class: "card", id: "actaCard" },
-    h("p", { class: "hint", style: "margin-top:0" }, "El acta se monta sola con los apuntes: cada fase es un asunto, con sus descripciones, deficiencias, subsanaciones y notas. Lo que falte saldrá en blanco o como XXX para completarlo en Word."),
+    h("p", { class: "hint", style: "margin-top:0" }, "El acta se monta sola con los apuntes: cada fase es un asunto, con sus descripciones. Deficiencia, subsanación y nota solo salen si las has rellenado. Lo que falte saldrá en blanco o como XXX para completarlo en Word."),
     h("details", { class: "revisar" },
       h("summary", null, "Revisar texto del acta"),
       h("p", { class: "hint" }, "Lo que escribas aquí sustituye a lo que viene de los apuntes en ese apartado. Si lo dejas vacío, se usan los apuntes (los ves en gris)." + (CFG.IA_ACTIVA ? " “Redactar con IA” convierte los apuntes en texto de acta para que lo revises." : "")),
@@ -1514,7 +1514,8 @@ async function construirPdf(o = curObra(), v = curVisita(), lista = apuntesOrden
     }
     y += 2;
   };
-  const etiqueta = (lab, vals, color = TXT, labColor = OSC) => parrafo([{ t: lab + ":", f: "R", color: labColor }, { t: vals.join("\n"), color }]);
+  // Deficiencia, subsanación y nota solo salen si se han rellenado
+  const etiqueta = (lab, vals, color = TXT, labColor = OSC) => vals.length && parrafo([{ t: lab + ":", f: "R", color: labColor }, { t: vals.join("\n"), color }]);
   let otros = null;
   for (const [fase, list] of grupos) {
     if (esOtros(fase)) { otros = [fase, list]; continue; }
@@ -1523,8 +1524,9 @@ async function construirPdf(o = curObra(), v = curVisita(), lista = apuntesOrden
     // Que el título y el texto no queden en una página y las fotos en la siguiente
     if (ims.length) {
       fuente("L", FS, TXT);
-      const lineas = [...m.cuerpo, "DEFICIENCIA: " + m.deficiencia.join(" "), "SUBSANACIÓN: " + m.subsanacion.join(" "), "NOTA: " + m.nota.join(" ")].reduce((n, t) => n + doc.splitTextToSize(t, CW).length, 0);
-      const alto = 4 + lhDe(8.5) * 4 + lineas * lhDe(FS) + (m.cuerpo.length + 3) * 2.4 + filasDe(ims)[0].alto + 4;
+      const extras = [["DEFICIENCIA", m.deficiencia], ["SUBSANACIÓN", m.subsanacion], ["NOTA", m.nota]].filter(([, v]) => v.length);
+      const lineas = [...m.cuerpo, ...extras.map(([l, v]) => l + ": " + v.join(" "))].reduce((n, t) => n + doc.splitTextToSize(t, CW).length, 0);
+      const alto = 4 + lhDe(8.5) * 4 + lineas * lhDe(FS) + (m.cuerpo.length + extras.length) * 2.4 + filasDe(ims)[0].alto + 4;
       if (alto < BOTTOM - TOP) ensure(alto);
     }
     titulo(fase, 4, 2.5);
@@ -1661,8 +1663,9 @@ async function construirDocx(o = curObra(), v = curVisita(), lista = apuntesOrde
     }
   };
   const etiqueta = (lab, vals, gris, juntas) => {
+    if (!vals.length) return; // solo si se ha rellenado
     const runs = [R(lab + ":", gris ? { color: GRIS } : {}), L(" ", gris ? { color: GRIS } : {})];
-    (vals.length ? vals : [""]).forEach((t, i) => { if (i) runs.push(new TextRun({ break: 1 })); runs.push(L(t, gris ? { color: GRIS } : {})); });
+    vals.forEach((t, i) => { if (i) runs.push(new TextRun({ break: 1 })); runs.push(L(t, gris ? { color: GRIS } : {})); });
     hijos.push(P(runs, { after: 140, keepNext: juntas }));
   };
   let otros = null;
