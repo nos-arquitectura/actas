@@ -10,7 +10,8 @@ Los datos, fotos y audios se guardan en Supabase; la web se publica gratis con G
 - Visitas con fecha, horario, asistentes y estado general.
 - Apuntes por fase con texto, fotos (se convierten a JPEG, también HEIC de iPhone) y audio (grabado en la app o elegido del móvil).
 - Dictado por voz (Chrome, Edge, Safari; no Firefox).
-- Acta en PDF con fotos y firmas, y en Word (.docx) editable para completarla; copia de texto y CSV.
+- Acta en PDF con fotos y firmas, y en Word (.docx) editable para completarla; copia de texto y CSV. Las fotos van justo debajo del apunte al que pertenecen.
+- Anotaciones sobre las fotos (trazo, flecha, texto, colores): botón ✎ en cada foto al crear o editar un apunte. La foto original no se modifica; las anotaciones se guardan aparte y se dibujan encima en la app, el PDF y el Word. No necesita cambios en Supabase.
 - Redactar con IA (opcional, ver abajo).
 - Finalizar obra: descarga un ZIP con actas, fotos, audios y datos, y después permite borrarla.
 - Importar obra desde ZIP: sirve para pasar obras del portal anterior (artefacto de Claude) o restaurar una archivada.

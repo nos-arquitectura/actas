@@ -175,3 +175,16 @@ details.revisar summary { cursor: pointer; font-size: 14px; font-weight: 600; pa
 .syncbar { margin: 0 0 12px; padding: 9px 12px; border-radius: 10px; font-size: 13px; line-height: 1.4; background: var(--ok-soft); color: var(--ok); }
 .syncbar.off { background: var(--danger-soft); color: var(--danger); }
 .tag.pend { background: var(--danger-soft); color: var(--danger); margin: 0 6px 0 0; }
+
+/* Anotaciones sobre fotos */
+.thumb .ed { position: absolute; bottom: 2px; right: 2px; width: 24px; height: 24px; border-radius: 50%; background: rgba(0,0,0,.65); color: #fff; border: 0; font-size: 13px; line-height: 1; display: grid; place-items: center; cursor: pointer; }
+.anot { position: fixed; inset: 0; z-index: 60; background: #111; display: grid; grid-template-rows: 1fr auto auto; gap: 10px; padding: calc(env(safe-area-inset-top, 0px) + 10px) 10px calc(env(safe-area-inset-bottom, 0px) + 10px); }
+.anot-zona { position: relative; min-height: 0; display: grid; place-items: center; }
+.anot-cv { display: block; border-radius: 6px; cursor: crosshair; background: #222; }
+.anot-txt { position: absolute; width: 170px; font: 700 16px/1.2 inherit; padding: 4px 6px; border: 2px solid #fff; border-radius: 4px; background: rgba(0,0,0,.6); }
+.anot-bar { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; align-items: center; }
+.anot-bar .btn.on { outline: 2px solid var(--accent, #1e88e5); }
+.anot-col { width: 28px; height: 28px; border-radius: 50%; border: 2px solid #777; padding: 0; cursor: pointer; }
+.anot-col.on { border-color: #fff; box-shadow: 0 0 0 2px var(--accent, #1e88e5); }
+.anot .bar { display: flex; justify-content: center; gap: 10px; }
+.anot .bar .btn:not(.btn-primary) { background: #222; color: #eee; border-color: #444; }
