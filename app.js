@@ -1728,11 +1728,43 @@ function bloquesApuntes(list) {
   if (cur.length) bl.push(cur);
   return bl.map(l => ({ list: l, key: String(l[l.length - 1].id) }));
 }
+// Fase redactada a mano entera (formato anterior): no se sabe qué párrafo es de qué apunte, así que cada apunte con fotos
+// se asocia al párrafo que más se le parece (palabras en común). Nunca se pierde ni se reordena texto: los párrafos salen
+// todos y en su orden; solo se decide detrás de cuál van las fotos. Lo que no se reconoce va al final, como antes.
+const _palabras = (t) => new Set(sinAcentos(String(t || "")).toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length >= 4));
+function repartirRedactada(list, r) {
+  const todo = [{ list, key: null, r }];
+  const rd = partesNota(r.descripcion || "");
+  const parrafos = String(rd.descripcion || "").split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+  const bloques = bloquesApuntes(list).filter(b => b.list.some(a => (a.fotos || []).length));
+  if (!parrafos.length || !bloques.length) return todo;
+  const pp = parrafos.map(_palabras);
+  const enlaces = []; // { idx de párrafo, bloque }
+  const sinEnlace = [];
+  for (const b of bloques) {
+    const bw = _palabras(b.list.map(a => partesNota(a.nota).descripcion).join(" "));
+    let mejor = -1, mejorS = 0;
+    if (bw.size) pp.forEach((w, i) => { let c = 0; bw.forEach(x => { if (w.has(x)) c++; }); const sc = c / bw.size; if (sc > mejorS) { mejorS = sc; mejor = i; } });
+    if (mejor >= 0 && mejorS >= 0.3) enlaces.push({ idx: mejor, b }); else sinEnlace.push(b);
+  }
+  if (!enlaces.length) return todo;
+  enlaces.sort((a, c) => a.idx - c.idx);
+  const out = []; let desde = 0;
+  for (const e of enlaces) {
+    out.push({ list: [], fotos: e.b.list, key: null, r: { descripcion: parrafos.slice(desde, e.idx + 1).join("\n") } });
+    desde = Math.max(desde, e.idx + 1);
+  }
+  // Resto del texto, lo escrito como "Deficiencia:", "Subsanación:" o "Nota:" dentro de la descripción, los apartados
+  // escritos aparte y las fotos que no se supo colocar: todo al final, una sola vez
+  const rest = [...parrafos.slice(desde), ...[["Deficiencia", "deficiencia"], ["Subsanación", "subsanacion"], ["Nota", "nota"]].flatMap(([l, k]) => String(rd[k] || "").split(/\r?\n/).filter(Boolean).map(x => `${l}: ${x}`))];
+  out.push({ list: [], fotos: sinEnlace.flatMap(b => b.list), key: null, r: { ...r, descripcion: rest.join("\n") } });
+  return out;
+}
 // Bloques para el documento, cada uno con su redacción: la de ese bloque (escrita en "Revisar acta" apunte a apunte).
 // Las actas ya redactadas a mano para toda la fase (formato anterior) siguen igual: un solo bloque y las fotos al final.
 function bloquesFase(fase, list, red) {
   const r = redFase(red, fase);
-  if (tienePlano(r)) return [{ list, key: null, r }];
+  if (tienePlano(r)) return repartirRedactada(list, r);
   return bloquesApuntes(list).map(b => ({ ...b, r: r.bl?.[b.key] || {} }));
 }
 // Lo que no se sabe no se inventa: "XXX" para completarlo en Word.
@@ -2038,7 +2070,7 @@ async function construirPdf(o = curObra(), v = curVisita(), lista = apuntesOrden
     let primero = true;
     for (const bq of bloquesFase(fase, list, red)) {
       const m = faseModelo(fase, bq.list, red, bq.r);
-      const ims = await fotosDe(bq.list);
+      const ims = await fotosDe(bq.fotos || bq.list);
       // Que el título y el texto no queden en una página y las fotos en la siguiente
       if (ims.length) {
         fuente("L", FS, TXT);
@@ -2066,7 +2098,7 @@ async function construirPdf(o = curObra(), v = curVisita(), lista = apuntesOrden
         if (vi || !bq.r.descripcion?.trim()) { ensure(lhDe(FS)); fuente("L", FS, TXT); doc.text("-", ML + 1.5, y + lhDe(FS) * 0.75); parrafo([{ t: p.replace(/^[-·•–]\s*/, "") }], { indent: 6, after: 1 }); }
         else parrafo([{ t: p }]);
       });
-      fotosFase(await fotosDe(bq.list));
+      fotosFase(await fotosDe(bq.fotos || bq.list));
     }
   }
 
@@ -2196,7 +2228,7 @@ async function construirDocx(o = curObra(), v = curVisita(), lista = apuntesOrde
     let primero = true;
     for (const bq of bloquesFase(fase, list, red)) {
       const m = faseModelo(fase, bq.list, red, bq.r);
-      const ims = await fotosDe(bq.list), juntas = ims.length > 0; // el texto se mantiene con la primera fila de fotos
+      const ims = await fotosDe(bq.fotos || bq.list), juntas = ims.length > 0; // el texto se mantiene con la primera fila de fotos
       if (primero) hijos.push(titulo(fase, 360));
       (m.cuerpo.length ? m.cuerpo : (primero ? [""] : [])).forEach(p => hijos.push(P([L(p)], { after: 140, keepNext: juntas })));
       primero = false;
@@ -2213,7 +2245,7 @@ async function construirDocx(o = curObra(), v = curVisita(), lista = apuntesOrde
       const m = faseModelo(otros[0], bq.list, red, bq.r);
       const items = [...m.cuerpo, ...m.deficiencia, ...m.subsanacion, ...m.nota];
       items.forEach(p => { if (/^[-·•–]\s*/.test(p) || !bq.r.descripcion?.trim()) hijos.push(vineta(p.replace(/^[-·•–]\s*/, ""))); else hijos.push(P([L(p)], { after: 140 })); });
-      await fotosFase(await fotosDe(bq.list));
+      await fotosFase(await fotosDe(bq.fotos || bq.list));
     }
   } else hijos.push(vineta(""));
 

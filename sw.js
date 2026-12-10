@@ -1,5 +1,5 @@
 // Guarda la "carcasa" de la app para que abra rápido. Los datos siempre se piden a Supabase.
-const CACHE = "nos-actas-v22";
+const CACHE = "nos-actas-v23";
 const SHELL = ["./", "index.html", "app.css", "app.js", "config.js", "manifest.webmanifest", "icons/icon-192.png", "logo.png", "fonts/figtree-400.woff2", "fonts/figtree-500.woff2", "fonts/figtree-700.woff2", "logo-doc.png", "vendor/supabase.min.js", "vendor/jspdf.umd.min.js", "vendor/jszip.min.js",
   // para hacer el acta (PDF y Word) sin conexión
   "fonts/figtree-300.ttf", "fonts/figtree-400.ttf", "vendor/docx.min.js"];
