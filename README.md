@@ -11,6 +11,7 @@ Los datos, fotos y audios se guardan en Supabase; la web se publica gratis con G
 - Apuntes por fase con texto, fotos (se convierten a JPEG, también HEIC de iPhone) y audio (grabado en la app o elegido del móvil).
 - Dictado por voz (Chrome, Edge, Safari; no Firefox).
 - Acta en PDF con fotos y firmas, y en Word (.docx) editable para completarla; copia de texto y CSV. Las fotos van justo debajo del apunte al que pertenecen.
+- En "Revisar acta", las tipologías con fotos en varios apuntes se redactan apunte a apunte, y cada texto conserva sus fotos debajo.
 - Anotaciones sobre las fotos (trazo, flecha, texto, colores): botón ✎ en cada foto al crear o editar un apunte. La foto original no se modifica; las anotaciones se guardan aparte y se dibujan encima en la app, el PDF y el Word. No necesita cambios en Supabase.
 - Redactar con IA (opcional, ver abajo).
 - Finalizar obra: descarga un ZIP con actas, fotos, audios y datos, y después permite borrarla.

@@ -1529,22 +1529,40 @@ function renderActaFases() {
   const existing = new Map([...box.querySelectorAll("textarea[data-acta]")].map(t => [t.dataset.acta, t]));
   box.replaceChildren(...grupos.map(([fase, list], i) => {
     const r = redFase(red, fase);
-    // "Otros" va en el acta como lista, sin deficiencia/subsanación/nota
-    const campos = (esOtros(fase) ? CAMPOS_ASUNTO.slice(0, 1) : CAMPOS_ASUNTO).map(([campo, etiqueta]) => {
-      const key = fase + "\u0001" + campo, fkey = `acta:${fase}:${campo}`;
-      let ta = existing.get(key);
-      if (!ta) {
-        ta = h("textarea", { class: campo === "descripcion" ? null : "corto", dataset: { acta: key, field: fkey }, disabled: S.readOnly, "aria-label": `${etiqueta} · ${fase}`,
-          placeholder: (() => { const t = list.map(a => partesNota(a.nota)[campo]).filter(Boolean).join("\n"); return t || (campo === "descripcion" ? "(apuntes sin texto)" : "Vacío: no saldrá en el acta."); })() });
-        ta.addEventListener("input", () => {
-          const cur = { ...(curVisita()?.redaccion || {}), ...(S.visitaQueue.redaccion || {}) };
-          cur[fase] = { ...redFase(cur, fase), [campo]: ta.value };
-          queueVisita({ redaccion: cur });
-        });
-      }
-      if (focused !== key && !("redaccion" in S.visitaQueue)) ta.value = r[campo] || "";
-      return [h("div", { class: "lblrow" }, h("span", { class: "lbl sub" }, etiqueta), S.readOnly ? null : micBtn(fkey)), h("div", { class: "live", dataset: { live: fkey } }), ta];
-    });
+    // Si hay fotos en varios apuntes de la fase (y no se redactó antes la fase entera), se redacta apunte a apunte:
+    // así cada texto conserva sus fotos debajo en el acta.
+    const bq = tienePlano(r) ? [] : bloquesApuntes(list);
+    const porApunte = bq.length > 1;
+    const grupo = (lista, rr, ctx) => {
+      // "Otros" va en el acta como lista, sin deficiencia/subsanación/nota
+      return (esOtros(fase) ? CAMPOS_ASUNTO.slice(0, 1) : CAMPOS_ASUNTO).map(([campo, etiqueta]) => {
+        const key = fase + "\u0001" + (ctx ? ctx.key + "\u0001" : "") + campo, fkey = `acta:${fase}:${ctx ? ctx.key + ":" : ""}${campo}`;
+        let ta = existing.get(key);
+        if (!ta) {
+          ta = h("textarea", { class: campo === "descripcion" ? null : "corto", dataset: { acta: key, field: fkey }, disabled: S.readOnly, "aria-label": `${etiqueta} · ${fase}`,
+            placeholder: (() => { const t = lista.map(a => partesNota(a.nota)[campo]).filter(Boolean).join("\n"); return t || (campo === "descripcion" ? "(apuntes sin texto)" : "Vacío: no saldrá en el acta."); })() });
+          ta.addEventListener("input", () => {
+            const cur = { ...(curVisita()?.redaccion || {}), ...(S.visitaQueue.redaccion || {}) };
+            const rf = redFase(cur, fase);
+            cur[fase] = ctx ? { ...rf, bl: { ...(rf.bl || {}), [ctx.key]: { ...(rf.bl?.[ctx.key] || {}), [campo]: ta.value } } } : { ...rf, [campo]: ta.value };
+            queueVisita({ redaccion: cur });
+          });
+        }
+        if (focused !== key && !("redaccion" in S.visitaQueue)) ta.value = rr[campo] || "";
+        return [h("div", { class: "lblrow" }, h("span", { class: "lbl sub" }, etiqueta), S.readOnly ? null : micBtn(fkey)), h("div", { class: "live", dataset: { live: fkey } }), ta];
+      });
+    };
+    const campos = porApunte
+      ? bq.map((b, j) => {
+        const nf = b.list.reduce((n, a) => n + (a.fotos || []).length, 0);
+        const rf = r.bl?.[b.key] || {};
+        const hoy = b.list.map(a => (partesNota(a.nota).descripcion || "").split("\n")[0]).filter(Boolean).join(" · ");
+        return h("div", { class: "bloque-acta" },
+          h("div", { class: "bq-cab" }, `Apunte${b.list.length > 1 ? "s" : ""} ${fmtHora(b.list[b.list.length - 1].ts)}`, nf ? h("small", null, ` · ${nf} foto${nf === 1 ? "" : "s"} debajo de este texto`) : null),
+          hoy ? h("div", { class: "hint", text: hoy.length > 110 ? hoy.slice(0, 110) + "…" : hoy }) : null,
+          grupo(b.list, rf, { key: b.key }));
+      })
+      : grupo(list, r, null);
     const nf = list.reduce((s, a) => s + (a.fotos || []).length, 0);
     return h("div", { class: "fase-acta" },
       h("div", { class: "fh" }, `${i + 1}. ${fase}`, h("small", null, `${list.length} apunte${list.length === 1 ? "" : "s"}${nf ? ` · ${nf} foto${nf === 1 ? "" : "s"}` : ""}`)),
@@ -1591,9 +1609,12 @@ function textoActa() {
   if (vv.estado) L.push("", "DESCRIPCIÓN DEL ESTADO DE LA OBRA", vv.estado);
   L.push("", "ASUNTOS TRATADOS DURANTE LA VISITA DE OBRA");
   apuntesPorFase().forEach(([fase, list]) => {
-    const m = faseModelo(fase, list, red);
-    L.push("", fase.toUpperCase(), ...m.cuerpo);
-    [["DEFICIENCIA", "deficiencia"], ["SUBSANACIÓN", "subsanacion"], ["NOTA", "nota"]].forEach(([l, k]) => { if (m[k].length) L.push(`${l}: ${m[k].join("\n")}`); });
+    L.push("", fase.toUpperCase());
+    for (const bq of bloquesFase(fase, list, red)) {
+      const m = faseModelo(fase, bq.list, red, bq.r);
+      L.push(...m.cuerpo);
+      [["DEFICIENCIA", "deficiencia"], ["SUBSANACIÓN", "subsanacion"], ["NOTA", "nota"]].forEach(([l, k]) => { if (m[k].length) L.push(`${l}: ${m[k].join("\n")}`); });
+    }
   });
   return L.join("\n");
 }
@@ -1684,11 +1705,13 @@ function asistentesModelo(o, v) {
 // Apartados de cada asunto (fase). En visitas antiguas la redacción es un texto: cuenta como descripción.
 const CAMPOS_ASUNTO = [["descripcion", "Descripción"], ["deficiencia", "Deficiencia"], ["subsanacion", "Subsanación"], ["nota", "Nota"]];
 function redFase(red, fase) { const r = red?.[fase]; return !r ? {} : typeof r === "string" ? { descripcion: r } : r; }
-function tieneTexto(r) { return typeof r === "string" ? !!r.trim() : !!r && typeof r === "object" && Object.values(r).some(t => typeof t === "string" && t.trim()); }
+// Texto escrito a mano para toda la fase (sin contar la redacción por apunte)
+function tienePlano(r) { return typeof r === "string" ? !!r.trim() : !!r && typeof r === "object" && Object.values(r).some(t => typeof t === "string" && t.trim()); }
+function tieneTexto(r) { return tienePlano(r) || (!!r && typeof r === "object" && !!r.bl && Object.values(r.bl).some(tienePlano)); }
 // Si la descripción está vacía se usan los apuntes. Las líneas que empiezan por "Deficiencia:", "Subsanación:" o "Nota:"
 // van a su apartado, salvo que ese apartado se haya escrito aparte.
-function faseModelo(fase, list, red) {
-  const r = redFase(red, fase);
+function faseModelo(fase, list, red, rBloque) {
+  const r = rBloque || redFase(red, fase);
   const ap = list.map(a => partesNota(a.nota));
   const rd = r.descripcion?.trim() ? partesNota(r.descripcion) : null;
   const lineas = (t) => String(t || "").split(/\r?\n/).map(x => x.trim()).filter(Boolean);
@@ -1697,15 +1720,20 @@ function faseModelo(fase, list, red) {
   for (const k of ["deficiencia", "subsanacion", "nota"]) m[k] = typeof r[k] === "string" && r[k].trim() ? lineas(r[k]) : [...(rd ? lineas(rd[k]) : []), ...ap.flatMap(p => lineas(p[k]))];
   return m;
 }
-// Bloques de una fase para el documento: cada apunte con fotos cierra un bloque, así sus fotos quedan justo debajo de su texto
-// (los apuntes sin fotos que le preceden van en el mismo bloque). Si la fase se ha redactado a mano al revisar el acta,
-// ya no se sabe qué texto es de qué apunte: un solo bloque con todas las fotos al final, como antes.
-function bloquesFase(fase, list, red) {
-  if (tieneTexto(redFase(red, fase))) return [list];
+// Bloques de una fase: cada apunte con fotos cierra un bloque, así sus fotos quedan justo debajo de su texto
+// (los apuntes sin fotos que le preceden van en el mismo bloque). La clave de un bloque es el id de su último apunte.
+function bloquesApuntes(list) {
   const bl = []; let cur = [];
   for (const a of list) { cur.push(a); if ((a.fotos || []).length) { bl.push(cur); cur = []; } }
   if (cur.length) bl.push(cur);
-  return bl;
+  return bl.map(l => ({ list: l, key: String(l[l.length - 1].id) }));
+}
+// Bloques para el documento, cada uno con su redacción: la de ese bloque (escrita en "Revisar acta" apunte a apunte).
+// Las actas ya redactadas a mano para toda la fase (formato anterior) siguen igual: un solo bloque y las fotos al final.
+function bloquesFase(fase, list, red) {
+  const r = redFase(red, fase);
+  if (tienePlano(r)) return [{ list, key: null, r }];
+  return bloquesApuntes(list).map(b => ({ ...b, r: r.bl?.[b.key] || {} }));
 }
 // Lo que no se sabe no se inventa: "XXX" para completarlo en Word.
 const XXX = "XXX";
@@ -2008,9 +2036,9 @@ async function construirPdf(o = curObra(), v = curVisita(), lista = apuntesOrden
   for (const [fase, list] of grupos) {
     if (esOtros(fase)) { otros = [fase, list]; continue; }
     let primero = true;
-    for (const bl of bloquesFase(fase, list, red)) {
-      const m = faseModelo(fase, bl, red);
-      const ims = await fotosDe(bl);
+    for (const bq of bloquesFase(fase, list, red)) {
+      const m = faseModelo(fase, bq.list, red, bq.r);
+      const ims = await fotosDe(bq.list);
       // Que el título y el texto no queden en una página y las fotos en la siguiente
       if (ims.length) {
         fuente("L", FS, TXT);
@@ -2031,14 +2059,14 @@ async function construirPdf(o = curObra(), v = curVisita(), lista = apuntesOrden
   doc.addPage(); y = TOP + 6; // la última hoja (otros, firmas y diligencia) va siempre en página nueva
   titulo("Otros", 0, 2.5);
   if (otros) {
-    for (const bl of bloquesFase(otros[0], otros[1], red)) {
-      const m = faseModelo(otros[0], bl, red);
+    for (const bq of bloquesFase(otros[0], otros[1], red)) {
+      const m = faseModelo(otros[0], bq.list, red, bq.r);
       [...m.cuerpo, ...m.deficiencia, ...m.subsanacion, ...m.nota].forEach(p => {
         const vi = /^[-·•–]\s*/.test(p);
-        if (vi || !redFase(red, otros[0]).descripcion?.trim()) { ensure(lhDe(FS)); fuente("L", FS, TXT); doc.text("-", ML + 1.5, y + lhDe(FS) * 0.75); parrafo([{ t: p.replace(/^[-·•–]\s*/, "") }], { indent: 6, after: 1 }); }
+        if (vi || !bq.r.descripcion?.trim()) { ensure(lhDe(FS)); fuente("L", FS, TXT); doc.text("-", ML + 1.5, y + lhDe(FS) * 0.75); parrafo([{ t: p.replace(/^[-·•–]\s*/, "") }], { indent: 6, after: 1 }); }
         else parrafo([{ t: p }]);
       });
-      fotosFase(await fotosDe(bl));
+      fotosFase(await fotosDe(bq.list));
     }
   }
 
@@ -2166,9 +2194,9 @@ async function construirDocx(o = curObra(), v = curVisita(), lista = apuntesOrde
   for (const [fase, list] of apuntesPorFase(o, lista)) {
     if (esOtros(fase)) { otros = [fase, list]; continue; }
     let primero = true;
-    for (const bl of bloquesFase(fase, list, red)) {
-      const m = faseModelo(fase, bl, red);
-      const ims = await fotosDe(bl), juntas = ims.length > 0; // el texto se mantiene con la primera fila de fotos
+    for (const bq of bloquesFase(fase, list, red)) {
+      const m = faseModelo(fase, bq.list, red, bq.r);
+      const ims = await fotosDe(bq.list), juntas = ims.length > 0; // el texto se mantiene con la primera fila de fotos
       if (primero) hijos.push(titulo(fase, 360));
       (m.cuerpo.length ? m.cuerpo : (primero ? [""] : [])).forEach(p => hijos.push(P([L(p)], { after: 140, keepNext: juntas })));
       primero = false;
@@ -2181,11 +2209,11 @@ async function construirDocx(o = curObra(), v = curVisita(), lista = apuntesOrde
   hijos.push(titulo("Otros", 0, { pageBreak: true })); // la última hoja empieza en página nueva
   const vineta = (t) => P([L("-\t" + t)], { after: 40, indent: { left: 340, hanging: 340 } });
   if (otros) {
-    for (const bl of bloquesFase(otros[0], otros[1], red)) {
-      const m = faseModelo(otros[0], bl, red);
+    for (const bq of bloquesFase(otros[0], otros[1], red)) {
+      const m = faseModelo(otros[0], bq.list, red, bq.r);
       const items = [...m.cuerpo, ...m.deficiencia, ...m.subsanacion, ...m.nota];
-      items.forEach(p => { if (/^[-·•–]\s*/.test(p) || !redFase(red, otros[0]).descripcion?.trim()) hijos.push(vineta(p.replace(/^[-·•–]\s*/, ""))); else hijos.push(P([L(p)], { after: 140 })); });
-      await fotosFase(await fotosDe(bl));
+      items.forEach(p => { if (/^[-·•–]\s*/.test(p) || !bq.r.descripcion?.trim()) hijos.push(vineta(p.replace(/^[-·•–]\s*/, ""))); else hijos.push(P([L(p)], { after: 140 })); });
+      await fotosFase(await fotosDe(bq.list));
     }
   } else hijos.push(vineta(""));
 

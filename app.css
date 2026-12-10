@@ -188,3 +188,8 @@ details.revisar summary { cursor: pointer; font-size: 14px; font-weight: 600; pa
 .anot-col.on { border-color: #fff; box-shadow: 0 0 0 2px var(--accent, #1e88e5); }
 .anot .bar { display: flex; justify-content: center; gap: 10px; }
 .anot .bar .btn:not(.btn-primary) { background: #222; color: #eee; border-color: #444; }
+
+/* Redacción por apunte en "Revisar acta" */
+.bloque-acta { border-left: 3px solid var(--line); padding-left: 10px; margin: 12px 0; }
+.bloque-acta .bq-cab { font-weight: 600; font-size: 13px; }
+.bloque-acta .bq-cab small { font-weight: 400; color: var(--muted); }
