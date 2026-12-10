@@ -76,7 +76,7 @@ create table if not exists public.visitas (
 create index if not exists visitas_obra_idx on public.visitas(obra_id, fecha desc);
 
 -- ---------- apuntes ----------
--- fotos: [{ "path": "obra/visita/xxx.jpg" }]   audio: { "path": "...", "nombre": "...", "formato": "mp4|webm|mp4-opus" }
+-- fotos: [{ "path": "obra/visita/xxx.jpg", "notas": [ ...anotaciones opcionales... ] }]   audio: { "path": "...", "nombre": "...", "formato": "mp4|webm|mp4-opus" }
 create table if not exists public.apuntes (
   id uuid primary key default gen_random_uuid(),
   visita_id uuid not null references public.visitas(id) on delete cascade,

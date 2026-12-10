@@ -495,7 +495,7 @@ function guardarBorrador() {
   const id = S.borradorId, nota = document.getElementById("notaInput");
   if (!id || !nota) return;
   const b = { texto: nota.value, extras: extrasNuevo?.valores() || {},
-    fotos: S.pendFotos.filter(f => f.path).map(({ path }) => ({ path })),
+    fotos: S.pendFotos.filter(f => f.path).map(conNotas),
     audios: S.pendAudios.filter(au => au.path).map(audioParaGuardar) };
   const vacio = !b.texto.trim() && !Object.values(b.extras).some(t => String(t).trim()) && !b.fotos.length && !b.audios.length;
   try { if (vacio) borrarBorrador(id); else localStorage.setItem(BORR_KEY(id), JSON.stringify(b)); } catch {}
@@ -505,7 +505,7 @@ function recuperarBorrador(visitaId) {
   if (S.borradorId === visitaId) return borradorLeer(visitaId);
   S.borradorId = visitaId;
   const b = borradorLeer(visitaId);
-  S.pendFotos = (b?.fotos || []).filter(f => f?.path).map(f => ({ path: f.path }));
+  S.pendFotos = (b?.fotos || []).filter(f => f?.path).map(f => ({ path: f.path, ...(notasDe(f).length ? { notas: notasDe(f) } : {}) }));
   S.pendAudios = (b?.audios || []).filter(au => au?.path).map(au => ({ ...au }));
   if (S.pendFotos.length || S.pendAudios.length) firmar([...S.pendFotos, ...S.pendAudios]).then(() => renderPending());
   if (b) setTimeout(() => toast("Se ha recuperado el apunte que estabas preparando."), 300);
@@ -1078,7 +1078,7 @@ function entryEl(a) {
       h("span", { class: "time" }, fmtHora(a.ts), autor ? " · " + autor : "")),
     ...(() => { const pt = partesNota(a.nota); return [pt.descripcion ? h("p", { text: pt.descripcion }) : null,
       ...EXTRA_APUNTE.filter(([k]) => pt[k]).map(([k, et]) => h("p", { class: "extra" + (k === "nota" ? " gris" : "") }, h("b", { text: et.toUpperCase() + ": " }), pt[k]))]; })(),
-    (a.fotos || []).length ? h("div", { class: "thumbs" }, a.fotos.map(f => h("button", { type: "button", class: "thumb", onclick: () => lightbox(src(f)), "aria-label": "Ver foto" }, h("img", { src: src(f), alt: "Foto del apunte", loading: "lazy" })))) : null,
+    (a.fotos || []).length ? h("div", { class: "thumbs" }, a.fotos.map(f => h("button", { type: "button", class: "thumb", onclick: () => lightbox(src(f), f), "aria-label": "Ver foto" }, imgFoto(f, { alt: "Foto del apunte", loading: "lazy" })))) : null,
     audiosDe(a).map(au => audioEl(au)));
   if (!S.readOnly) {
     const del = h("button", { class: "btn-link danger" }, "Eliminar");
@@ -1142,7 +1142,7 @@ function editarApunte(a, el) {
     if (S.rec?.ctx === ctx) { toast("Para la grabación antes de guardar.", true); return; }
     if (ctx.pendFotos.some(f => f.busy) || ctx.pendAudios.some(au => au.busy)) { toast("Espera a que terminen de prepararse las fotos y audios.", true); return; }
     const nuevaNota = unirNota({ descripcion: ta.value, ...extras.valores() });
-    const fotos = [...ctx.fotosGuardadas, ...ctx.pendFotos.map(({ path }) => ({ path }))];
+    const fotos = [...ctx.fotosGuardadas.map(f => ({ ...f, ...conNotas(f) })), ...ctx.pendFotos.map(conNotas)];
     const audios = [...ctx.audiosGuardados, ...ctx.pendAudios.map(audioParaGuardar)];
     const audio = audios.length ? audios : null;
     if (!nuevaNota && !fotos.length && !audios.length) { toast("El apunte se quedaría vacío. Si no lo quieres, usa Eliminar.", true); return; }
@@ -1242,7 +1242,7 @@ async function addApunte() {
   const fase = S.faseLocal ?? v?.fase_activa ?? fasesDe(curObra())[0];
   const row = {
     id: uuid(), visita_id: S.route.visitaId, obra_id: S.route.obraId, ts: new Date().toISOString(), fase, nota: texto,
-    fotos: S.pendFotos.map(({ path }) => ({ path })),
+    fotos: S.pendFotos.map(conNotas),
     audio: S.pendAudios.length ? S.pendAudios.map(audioParaGuardar) : null
   };
   // Se guarda primero en el móvil (no se pierde aunque no haya cobertura) y se envía en cuanto se puede
@@ -1260,11 +1260,13 @@ function renderPending(ctx = S) {
   const box = document.getElementById(ctx.box || "pending");
   if (!box) return;
   const kids = [];
-  const guardadas = (ctx.fotosGuardadas || []).map(f => h("div", { class: "thumb" }, h("img", { src: src(f), alt: "Foto del apunte" }),
+  const lapiz = (f, poner) => h("button", { class: "ed", type: "button", "aria-label": "Anotar foto", title: "Anotar foto", onclick: () => editarNotas(f, (n) => { poner(n); renderPending(ctx); }) }, "✎");
+  const guardadas = (ctx.fotosGuardadas || []).map(f => h("div", { class: "thumb" }, imgFoto(f, { alt: "Foto del apunte" }),
+    lapiz(f, (n) => { ctx.fotosGuardadas = ctx.fotosGuardadas.map(x => x === f ? { ...f, notas: n } : x); }),
     h("button", { class: "x", "aria-label": "Quitar foto", onclick: () => { ctx.fotosGuardadas = ctx.fotosGuardadas.filter(x => x !== f); renderPending(ctx); } }, "×")));
   const nuevas = ctx.pendFotos.map(f => f.busy
     ? h("div", { class: "thumb busy" }, f.busy)
-    : h("div", { class: "thumb" }, h("img", { src: src(f), alt: "Foto pendiente" }), h("button", { class: "x", "aria-label": "Quitar foto", onclick: () => { ctx.pendFotos = ctx.pendFotos.filter(x => x !== f); descartarArchivo(f); renderPending(ctx); } }, "×")));
+    : h("div", { class: "thumb" }, imgFoto(f, { alt: "Foto pendiente" }), lapiz(f, (n) => { f.notas = n; }), h("button", { class: "x", "aria-label": "Quitar foto", onclick: () => { ctx.pendFotos = ctx.pendFotos.filter(x => x !== f); descartarArchivo(f); renderPending(ctx); } }, "×")));
   if (guardadas.length || nuevas.length) kids.push(h("div", { class: "thumbs" }, guardadas, nuevas));
   (ctx.audiosGuardados || []).forEach(au => kids.push(h("div", { class: "pending-audio" }, audioEl(au),
     h("button", { class: "btn btn-secondary btn-sm", onclick: () => { ctx.audiosGuardados = ctx.audiosGuardados.filter(x => x !== au); renderPending(ctx); } }, "Quitar audio"))));
@@ -1527,22 +1529,40 @@ function renderActaFases() {
   const existing = new Map([...box.querySelectorAll("textarea[data-acta]")].map(t => [t.dataset.acta, t]));
   box.replaceChildren(...grupos.map(([fase, list], i) => {
     const r = redFase(red, fase);
-    // "Otros" va en el acta como lista, sin deficiencia/subsanación/nota
-    const campos = (esOtros(fase) ? CAMPOS_ASUNTO.slice(0, 1) : CAMPOS_ASUNTO).map(([campo, etiqueta]) => {
-      const key = fase + "\u0001" + campo, fkey = `acta:${fase}:${campo}`;
-      let ta = existing.get(key);
-      if (!ta) {
-        ta = h("textarea", { class: campo === "descripcion" ? null : "corto", dataset: { acta: key, field: fkey }, disabled: S.readOnly, "aria-label": `${etiqueta} · ${fase}`,
-          placeholder: (() => { const t = list.map(a => partesNota(a.nota)[campo]).filter(Boolean).join("\n"); return t || (campo === "descripcion" ? "(apuntes sin texto)" : "Vacío: no saldrá en el acta."); })() });
-        ta.addEventListener("input", () => {
-          const cur = { ...(curVisita()?.redaccion || {}), ...(S.visitaQueue.redaccion || {}) };
-          cur[fase] = { ...redFase(cur, fase), [campo]: ta.value };
-          queueVisita({ redaccion: cur });
-        });
-      }
-      if (focused !== key && !("redaccion" in S.visitaQueue)) ta.value = r[campo] || "";
-      return [h("div", { class: "lblrow" }, h("span", { class: "lbl sub" }, etiqueta), S.readOnly ? null : micBtn(fkey)), h("div", { class: "live", dataset: { live: fkey } }), ta];
-    });
+    // Si hay fotos en varios apuntes de la fase (y no se redactó antes la fase entera), se redacta apunte a apunte:
+    // así cada texto conserva sus fotos debajo en el acta.
+    const bq = tienePlano(r) ? [] : bloquesApuntes(list);
+    const porApunte = bq.length > 1;
+    const grupo = (lista, rr, ctx) => {
+      // "Otros" va en el acta como lista, sin deficiencia/subsanación/nota
+      return (esOtros(fase) ? CAMPOS_ASUNTO.slice(0, 1) : CAMPOS_ASUNTO).map(([campo, etiqueta]) => {
+        const key = fase + "\u0001" + (ctx ? ctx.key + "\u0001" : "") + campo, fkey = `acta:${fase}:${ctx ? ctx.key + ":" : ""}${campo}`;
+        let ta = existing.get(key);
+        if (!ta) {
+          ta = h("textarea", { class: campo === "descripcion" ? null : "corto", dataset: { acta: key, field: fkey }, disabled: S.readOnly, "aria-label": `${etiqueta} · ${fase}`,
+            placeholder: (() => { const t = lista.map(a => partesNota(a.nota)[campo]).filter(Boolean).join("\n"); return t || (campo === "descripcion" ? "(apuntes sin texto)" : "Vacío: no saldrá en el acta."); })() });
+          ta.addEventListener("input", () => {
+            const cur = { ...(curVisita()?.redaccion || {}), ...(S.visitaQueue.redaccion || {}) };
+            const rf = redFase(cur, fase);
+            cur[fase] = ctx ? { ...rf, bl: { ...(rf.bl || {}), [ctx.key]: { ...(rf.bl?.[ctx.key] || {}), [campo]: ta.value } } } : { ...rf, [campo]: ta.value };
+            queueVisita({ redaccion: cur });
+          });
+        }
+        if (focused !== key && !("redaccion" in S.visitaQueue)) ta.value = rr[campo] || "";
+        return [h("div", { class: "lblrow" }, h("span", { class: "lbl sub" }, etiqueta), S.readOnly ? null : micBtn(fkey)), h("div", { class: "live", dataset: { live: fkey } }), ta];
+      });
+    };
+    const campos = porApunte
+      ? bq.map((b, j) => {
+        const nf = b.list.reduce((n, a) => n + (a.fotos || []).length, 0);
+        const rf = r.bl?.[b.key] || {};
+        const hoy = b.list.map(a => (partesNota(a.nota).descripcion || "").split("\n")[0]).filter(Boolean).join(" · ");
+        return h("div", { class: "bloque-acta" },
+          h("div", { class: "bq-cab" }, `Apunte${b.list.length > 1 ? "s" : ""} ${fmtHora(b.list[b.list.length - 1].ts)}`, nf ? h("small", null, ` · ${nf} foto${nf === 1 ? "" : "s"} debajo de este texto`) : null),
+          hoy ? h("div", { class: "hint", text: hoy.length > 110 ? hoy.slice(0, 110) + "…" : hoy }) : null,
+          grupo(b.list, rf, { key: b.key }));
+      })
+      : grupo(list, r, null);
     const nf = list.reduce((s, a) => s + (a.fotos || []).length, 0);
     return h("div", { class: "fase-acta" },
       h("div", { class: "fh" }, `${i + 1}. ${fase}`, h("small", null, `${list.length} apunte${list.length === 1 ? "" : "s"}${nf ? ` · ${nf} foto${nf === 1 ? "" : "s"}` : ""}`)),
@@ -1589,9 +1609,12 @@ function textoActa() {
   if (vv.estado) L.push("", "DESCRIPCIÓN DEL ESTADO DE LA OBRA", vv.estado);
   L.push("", "ASUNTOS TRATADOS DURANTE LA VISITA DE OBRA");
   apuntesPorFase().forEach(([fase, list]) => {
-    const m = faseModelo(fase, list, red);
-    L.push("", fase.toUpperCase(), ...m.cuerpo);
-    [["DEFICIENCIA", "deficiencia"], ["SUBSANACIÓN", "subsanacion"], ["NOTA", "nota"]].forEach(([l, k]) => { if (m[k].length) L.push(`${l}: ${m[k].join("\n")}`); });
+    L.push("", fase.toUpperCase());
+    for (const bq of bloquesFase(fase, list, red)) {
+      const m = faseModelo(fase, bq.list, red, bq.r);
+      L.push(...m.cuerpo);
+      [["DEFICIENCIA", "deficiencia"], ["SUBSANACIÓN", "subsanacion"], ["NOTA", "nota"]].forEach(([l, k]) => { if (m[k].length) L.push(`${l}: ${m[k].join("\n")}`); });
+    }
   });
   return L.join("\n");
 }
@@ -1682,11 +1705,13 @@ function asistentesModelo(o, v) {
 // Apartados de cada asunto (fase). En visitas antiguas la redacción es un texto: cuenta como descripción.
 const CAMPOS_ASUNTO = [["descripcion", "Descripción"], ["deficiencia", "Deficiencia"], ["subsanacion", "Subsanación"], ["nota", "Nota"]];
 function redFase(red, fase) { const r = red?.[fase]; return !r ? {} : typeof r === "string" ? { descripcion: r } : r; }
-function tieneTexto(r) { return typeof r === "string" ? !!r.trim() : !!r && typeof r === "object" && Object.values(r).some(t => typeof t === "string" && t.trim()); }
+// Texto escrito a mano para toda la fase (sin contar la redacción por apunte)
+function tienePlano(r) { return typeof r === "string" ? !!r.trim() : !!r && typeof r === "object" && Object.values(r).some(t => typeof t === "string" && t.trim()); }
+function tieneTexto(r) { return tienePlano(r) || (!!r && typeof r === "object" && !!r.bl && Object.values(r.bl).some(tienePlano)); }
 // Si la descripción está vacía se usan los apuntes. Las líneas que empiezan por "Deficiencia:", "Subsanación:" o "Nota:"
 // van a su apartado, salvo que ese apartado se haya escrito aparte.
-function faseModelo(fase, list, red) {
-  const r = redFase(red, fase);
+function faseModelo(fase, list, red, rBloque) {
+  const r = rBloque || redFase(red, fase);
   const ap = list.map(a => partesNota(a.nota));
   const rd = r.descripcion?.trim() ? partesNota(r.descripcion) : null;
   const lineas = (t) => String(t || "").split(/\r?\n/).map(x => x.trim()).filter(Boolean);
@@ -1694,6 +1719,53 @@ function faseModelo(fase, list, red) {
   // Cada apartado: lo escrito al revisar el acta o, si está vacío, lo de todos los apuntes de la fase
   for (const k of ["deficiencia", "subsanacion", "nota"]) m[k] = typeof r[k] === "string" && r[k].trim() ? lineas(r[k]) : [...(rd ? lineas(rd[k]) : []), ...ap.flatMap(p => lineas(p[k]))];
   return m;
+}
+// Bloques de una fase: cada apunte con fotos cierra un bloque, así sus fotos quedan justo debajo de su texto
+// (los apuntes sin fotos que le preceden van en el mismo bloque). La clave de un bloque es el id de su último apunte.
+function bloquesApuntes(list) {
+  const bl = []; let cur = [];
+  for (const a of list) { cur.push(a); if ((a.fotos || []).length) { bl.push(cur); cur = []; } }
+  if (cur.length) bl.push(cur);
+  return bl.map(l => ({ list: l, key: String(l[l.length - 1].id) }));
+}
+// Fase redactada a mano entera (formato anterior): no se sabe qué párrafo es de qué apunte, así que cada apunte con fotos
+// se asocia al párrafo que más se le parece (palabras en común). Nunca se pierde ni se reordena texto: los párrafos salen
+// todos y en su orden; solo se decide detrás de cuál van las fotos. Lo que no se reconoce va al final, como antes.
+const _palabras = (t) => new Set(sinAcentos(String(t || "")).toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length >= 4));
+function repartirRedactada(list, r) {
+  const todo = [{ list, key: null, r }];
+  const rd = partesNota(r.descripcion || "");
+  const parrafos = String(rd.descripcion || "").split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+  const bloques = bloquesApuntes(list).filter(b => b.list.some(a => (a.fotos || []).length));
+  if (!parrafos.length || !bloques.length) return todo;
+  const pp = parrafos.map(_palabras);
+  const enlaces = []; // { idx de párrafo, bloque }
+  const sinEnlace = [];
+  for (const b of bloques) {
+    const bw = _palabras(b.list.map(a => partesNota(a.nota).descripcion).join(" "));
+    let mejor = -1, mejorS = 0;
+    if (bw.size) pp.forEach((w, i) => { let c = 0; bw.forEach(x => { if (w.has(x)) c++; }); const sc = c / bw.size; if (sc > mejorS) { mejorS = sc; mejor = i; } });
+    if (mejor >= 0 && mejorS >= 0.3) enlaces.push({ idx: mejor, b }); else sinEnlace.push(b);
+  }
+  if (!enlaces.length) return todo;
+  enlaces.sort((a, c) => a.idx - c.idx);
+  const out = []; let desde = 0;
+  for (const e of enlaces) {
+    out.push({ list: [], fotos: e.b.list, key: null, r: { descripcion: parrafos.slice(desde, e.idx + 1).join("\n") } });
+    desde = Math.max(desde, e.idx + 1);
+  }
+  // Resto del texto, lo escrito como "Deficiencia:", "Subsanación:" o "Nota:" dentro de la descripción, los apartados
+  // escritos aparte y las fotos que no se supo colocar: todo al final, una sola vez
+  const rest = [...parrafos.slice(desde), ...[["Deficiencia", "deficiencia"], ["Subsanación", "subsanacion"], ["Nota", "nota"]].flatMap(([l, k]) => String(rd[k] || "").split(/\r?\n/).filter(Boolean).map(x => `${l}: ${x}`))];
+  out.push({ list: [], fotos: sinEnlace.flatMap(b => b.list), key: null, r: { ...r, descripcion: rest.join("\n") } });
+  return out;
+}
+// Bloques para el documento, cada uno con su redacción: la de ese bloque (escrita en "Revisar acta" apunte a apunte).
+// Las actas ya redactadas a mano para toda la fase (formato anterior) siguen igual: un solo bloque y las fotos al final.
+function bloquesFase(fase, list, red) {
+  const r = redFase(red, fase);
+  if (tienePlano(r)) return repartirRedactada(list, r);
+  return bloquesApuntes(list).map(b => ({ ...b, r: r.bl?.[b.key] || {} }));
 }
 // Lo que no se sabe no se inventa: "XXX" para completarlo en Word.
 const XXX = "XXX";
@@ -1740,6 +1812,128 @@ const FOTO_ALTO = 62, FOTO_HUECO = 3; // mm
 
 /* PDF */
 function loadJsPDF() { return loadScript("vendor/jspdf.umd.min.js", () => window.jspdf); }
+/* ---------- anotaciones sobre fotos ----------
+   La foto original no se toca. Las anotaciones van dentro del propio dato de la foto (fotos[].notas, en la misma columna
+   jsonb de siempre, sin cambios en Supabase) con coordenadas relativas (0 a 1) para que valgan a cualquier tamaño:
+   { t:"p", c, w, pts:[[x,y]...] } trazo · { t:"a", c, w, x1,y1,x2,y2 } flecha · { t:"x", c, s, x, y, txt } texto. */
+const NOTA_COLORES = ["#e53935", "#fdd835", "#1e88e5", "#111111", "#ffffff"];
+const NOTA_GROSOR = 0.006, NOTA_TEXTO = 0.04;
+const notasDe = (f) => (Array.isArray(f?.notas) ? f.notas.filter(n => n && typeof n === "object") : []);
+const conNotas = (f) => ({ path: f.path, ...(notasDe(f).length ? { notas: notasDe(f) } : {}) }); // lo que se guarda de cada foto
+function dibujarNotas(g, notas, W, H) {
+  for (const n of notas || []) {
+    const lw = Math.max(2, (n.w || NOTA_GROSOR) * W);
+    g.strokeStyle = g.fillStyle = n.c || NOTA_COLORES[0]; g.lineCap = g.lineJoin = "round"; g.lineWidth = lw;
+    if (n.t === "p" && Array.isArray(n.pts) && n.pts.length) {
+      g.beginPath();
+      n.pts.forEach(([x, y], i) => { if (i) g.lineTo(x * W, y * H); else g.moveTo(x * W, y * H); });
+      if (n.pts.length === 1) g.lineTo(n.pts[0][0] * W + 0.1, n.pts[0][1] * H);
+      g.stroke();
+    } else if (n.t === "a") {
+      const x1 = n.x1 * W, y1 = n.y1 * H, x2 = n.x2 * W, y2 = n.y2 * H, ang = Math.atan2(y2 - y1, x2 - x1), cab = Math.max(lw * 4, 0.03 * W);
+      g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2 - Math.cos(ang) * cab * 0.6, y2 - Math.sin(ang) * cab * 0.6); g.stroke();
+      g.beginPath(); g.moveTo(x2, y2);
+      g.lineTo(x2 - cab * Math.cos(ang - 0.5), y2 - cab * Math.sin(ang - 0.5));
+      g.lineTo(x2 - cab * Math.cos(ang + 0.5), y2 - cab * Math.sin(ang + 0.5)); g.closePath(); g.fill();
+    } else if (n.t === "x" && n.txt) {
+      const fs = Math.max(10, (n.s || NOTA_TEXTO) * W);
+      g.font = `700 ${fs}px Figtree, system-ui, sans-serif`; g.textBaseline = "top"; g.lineWidth = Math.max(2, fs / 6);
+      const claro = /^#(fff|ffffff|fdd835)$/i.test(n.c || "");
+      String(n.txt).split("\n").forEach((l, i) => { g.strokeStyle = claro ? "#000" : "#fff"; g.strokeText(l, n.x * W, n.y * H + i * fs * 1.15); g.fillText(l, n.x * W, n.y * H + i * fs * 1.15); });
+    }
+  }
+}
+// Foto con sus anotaciones dibujadas encima (solo para verla o para el documento; el archivo original no cambia)
+const _anotadas = new Map();
+async function fotoAnotada(f, max) {
+  const key = f.path + "|" + max + "|" + JSON.stringify(notasDe(f));
+  if (_anotadas.has(key)) return _anotadas.get(key);
+  const url = URL.createObjectURL(await traerArchivo(f));
+  try {
+    const im = await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = url; });
+    const sc = Math.min(1, max / Math.max(im.naturalWidth, im.naturalHeight));
+    const c = document.createElement("canvas"); c.width = Math.round(im.naturalWidth * sc); c.height = Math.round(im.naturalHeight * sc);
+    const g = c.getContext("2d"); g.drawImage(im, 0, 0, c.width, c.height); dibujarNotas(g, notasDe(f), c.width, c.height);
+    const out = c.toDataURL("image/jpeg", 0.85); _anotadas.set(key, out); return out;
+  } finally { URL.revokeObjectURL(url); }
+}
+// <img> que se cambia por la versión con anotaciones cuando la foto las tiene
+function imgFoto(f, props, max = 480) {
+  const im = h("img", { ...props, src: src(f) });
+  if (notasDe(f).length) fotoAnotada(f, max).then(u => { im.src = u; }).catch(() => {});
+  return im;
+}
+
+// Editor: dibujar a mano, flechas y texto sobre la foto. Llama a alGuardar(notas) con la lista completa.
+function editarNotas(f, alGuardar) {
+  let notas = notasDe(f).map(n => JSON.parse(JSON.stringify(n)));
+  let herr = "p", color = NOTA_COLORES[0], actual = null;
+  const cv = h("canvas", { class: "anot-cv" });
+  const im = new Image(); let W = 0, H = 0;
+  const pintar = () => {
+    if (!W) return;
+    const g = cv.getContext("2d"); g.clearRect(0, 0, cv.width, cv.height); g.drawImage(im, 0, 0, cv.width, cv.height);
+    dibujarNotas(g, actual ? [...notas, actual] : notas, cv.width, cv.height);
+  };
+  const medir = () => {
+    if (!im.naturalWidth) return;
+    const zona = cv.parentElement.getBoundingClientRect();
+    const sc = Math.min(zona.width / im.naturalWidth, zona.height / im.naturalHeight), dpr = window.devicePixelRatio || 1;
+    W = Math.round(im.naturalWidth * sc); H = Math.round(im.naturalHeight * sc);
+    cv.style.width = W + "px"; cv.style.height = H + "px"; cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); pintar();
+  };
+  const punto = (e) => { const r = cv.getBoundingClientRect(); return [Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (e.clientY - r.top) / r.height))]; };
+  const pedirTexto = (x, y, e) => {
+    const r = cv.getBoundingClientRect(), z = cv.parentElement.getBoundingClientRect();
+    const inp = h("input", { class: "anot-txt", type: "text", placeholder: "Escribe y pulsa Intro", style: `left:${Math.min(r.left - z.left + x * r.width, z.width - 180)}px;top:${r.top - z.top + y * r.height}px;color:${color}` });
+    let hecho = false;
+    const fin = (ok) => { if (hecho) return; hecho = true; const t = inp.value.trim(); inp.remove(); if (ok && t) { notas.push({ t: "x", c: color, s: NOTA_TEXTO, x, y, txt: t }); pintar(); } };
+    inp.addEventListener("keydown", (ev) => { if (ev.key === "Enter") fin(true); else if (ev.key === "Escape") fin(false); });
+    inp.addEventListener("blur", () => fin(true));
+    cv.parentElement.appendChild(inp); setTimeout(() => inp.focus(), 0);
+  };
+  cv.style.touchAction = "none";
+  cv.addEventListener("pointerdown", (e) => {
+    const [x, y] = punto(e);
+    if (herr === "x") { e.preventDefault(); pedirTexto(x, y, e); return; }
+    cv.setPointerCapture(e.pointerId);
+    actual = herr === "p" ? { t: "p", c: color, w: NOTA_GROSOR, pts: [[x, y]] } : { t: "a", c: color, w: NOTA_GROSOR, x1: x, y1: y, x2: x, y2: y };
+    pintar();
+  });
+  cv.addEventListener("pointermove", (e) => {
+    if (!actual) return; const [x, y] = punto(e);
+    if (actual.t === "p") actual.pts.push([x, y]); else { actual.x2 = x; actual.y2 = y; }
+    pintar();
+  });
+  const soltar = () => {
+    if (!actual) return;
+    const corto = actual.t === "a" && Math.hypot(actual.x2 - actual.x1, actual.y2 - actual.y1) < 0.02;
+    if (!corto) notas.push(actual);
+    actual = null; pintar();
+  };
+  cv.addEventListener("pointerup", soltar); cv.addEventListener("pointercancel", () => { actual = null; pintar(); });
+  const cerrar = () => { ov.remove(); document.removeEventListener("keydown", tecla); window.removeEventListener("resize", medir); };
+  const tecla = (e) => { if (e.key === "Escape" && !document.querySelector(".anot-txt")) cerrar(); };
+  const hbtn = (k, txt) => h("button", { type: "button", class: "btn btn-secondary btn-sm", "data-h": k, onclick: () => { herr = k; marcar(); } }, txt);
+  const barra = h("div", { class: "anot-bar" });
+  const marcar = () => {
+    barra.querySelectorAll("[data-h]").forEach(b => b.classList.toggle("on", b.dataset.h === herr));
+    barra.querySelectorAll("[data-c]").forEach(b => b.classList.toggle("on", b.dataset.c === color));
+  };
+  barra.append(hbtn("p", "✎ Dibujar"), hbtn("a", "➚ Flecha"), hbtn("x", "T Texto"),
+    ...NOTA_COLORES.map(c => h("button", { type: "button", class: "anot-col", "aria-label": "Color", "data-c": c, style: `background:${c}`, onclick: () => { color = c; marcar(); } })),
+    h("button", { type: "button", class: "btn btn-secondary btn-sm", onclick: () => { notas.pop(); pintar(); } }, "Deshacer"),
+    h("button", { type: "button", class: "btn btn-secondary btn-sm", onclick: () => { notas = []; pintar(); } }, "Borrar todo"));
+  const ov = h("div", { class: "anot" }, h("div", { class: "anot-zona" }, cv), barra,
+    h("div", { class: "bar" },
+      h("button", { type: "button", class: "btn", onclick: cerrar }, "Cancelar"),
+      h("button", { type: "button", class: "btn btn-primary", onclick: () => { cerrar(); alGuardar(notas); } }, "Aplicar")));
+  document.body.appendChild(ov); marcar();
+  document.addEventListener("keydown", tecla); window.addEventListener("resize", medir);
+  im.onload = medir; im.onerror = () => { cerrar(); toast("No se pudo abrir la foto para anotarla.", true); };
+  traerArchivo(f).then(b => { im.src = URL.createObjectURL(b); }).catch(() => im.onerror());
+}
+
 async function imgData(f) {
   let url;
   try { url = URL.createObjectURL(await traerArchivo(f)); } catch { return null; }
@@ -1748,7 +1942,8 @@ async function imgData(f) {
     im.onload = () => {
       const sc = Math.min(1, 1200 / Math.max(im.naturalWidth, im.naturalHeight));
       const c = document.createElement("canvas"); c.width = Math.round(im.naturalWidth * sc); c.height = Math.round(im.naturalHeight * sc);
-      c.getContext("2d").drawImage(im, 0, 0, c.width, c.height);
+      const g = c.getContext("2d"); g.drawImage(im, 0, 0, c.width, c.height);
+      dibujarNotas(g, notasDe(f), c.width, c.height); // las anotaciones solo se dibujan en el documento, el original no cambia
       URL.revokeObjectURL(url);
       try { res({ data: c.toDataURL("image/jpeg", 0.8), w: c.width, h: c.height }); } catch { res(null); }
     };
@@ -1872,33 +2067,39 @@ async function construirPdf(o = curObra(), v = curVisita(), lista = apuntesOrden
   let otros = null;
   for (const [fase, list] of grupos) {
     if (esOtros(fase)) { otros = [fase, list]; continue; }
-    const m = faseModelo(fase, list, red);
-    const ims = await fotosDe(list);
-    // Que el título y el texto no queden en una página y las fotos en la siguiente
-    if (ims.length) {
-      fuente("L", FS, TXT);
-      const extras = [["DEFICIENCIA", m.deficiencia], ["SUBSANACIÓN", m.subsanacion], ["NOTA", m.nota]].filter(([, v]) => v.length);
-      const lineas = [...m.cuerpo, ...extras.map(([l, v]) => l + ": " + v.join(" "))].reduce((n, t) => n + doc.splitTextToSize(t, CW).length, 0);
-      const alto = 4 + lhDe(8.5) * 4 + lineas * lhDe(FS) + (m.cuerpo.length + extras.length) * 2.4 + filasDe(ims)[0].alto + 4;
-      if (alto < BOTTOM - TOP) ensure(alto);
+    let primero = true;
+    for (const bq of bloquesFase(fase, list, red)) {
+      const m = faseModelo(fase, bq.list, red, bq.r);
+      const ims = await fotosDe(bq.fotos || bq.list);
+      // Que el título y el texto no queden en una página y las fotos en la siguiente
+      if (ims.length) {
+        fuente("L", FS, TXT);
+        const extras = [["DEFICIENCIA", m.deficiencia], ["SUBSANACIÓN", m.subsanacion], ["NOTA", m.nota]].filter(([, v]) => v.length);
+        const lineas = [...m.cuerpo, ...extras.map(([l, v]) => l + ": " + v.join(" "))].reduce((n, t) => n + doc.splitTextToSize(t, CW).length, 0);
+        const alto = (primero ? 4 + lhDe(8.5) * 4 : 2) + lineas * lhDe(FS) + (m.cuerpo.length + extras.length) * 2.4 + filasDe(ims)[0].alto + 4;
+        if (alto < BOTTOM - TOP) ensure(alto);
+      }
+      if (primero) titulo(fase, 4, 2.5); else y += 2;
+      primero = false;
+      m.cuerpo.forEach(p => parrafo([{ t: p }]));
+      etiqueta("DEFICIENCIA", m.deficiencia);
+      etiqueta("SUBSANACIÓN", m.subsanacion);
+      etiqueta("NOTA", m.nota, GRIS, GRIS);
+      fotosFase(ims);
     }
-    titulo(fase, 4, 2.5);
-    m.cuerpo.forEach(p => parrafo([{ t: p }]));
-    etiqueta("DEFICIENCIA", m.deficiencia);
-    etiqueta("SUBSANACIÓN", m.subsanacion);
-    etiqueta("NOTA", m.nota, GRIS, GRIS);
-    fotosFase(ims);
   }
   doc.addPage(); y = TOP + 6; // la última hoja (otros, firmas y diligencia) va siempre en página nueva
   titulo("Otros", 0, 2.5);
   if (otros) {
-    const m = faseModelo(otros[0], otros[1], red);
-    [...m.cuerpo, ...m.deficiencia, ...m.subsanacion, ...m.nota].forEach(p => {
-      const vi = /^[-·•–]\s*/.test(p);
-      if (vi || !redFase(red, otros[0]).descripcion?.trim()) { ensure(lhDe(FS)); fuente("L", FS, TXT); doc.text("-", ML + 1.5, y + lhDe(FS) * 0.75); parrafo([{ t: p.replace(/^[-·•–]\s*/, "") }], { indent: 6, after: 1 }); }
-      else parrafo([{ t: p }]);
-    });
-    fotosFase(await fotosDe(otros[1]));
+    for (const bq of bloquesFase(otros[0], otros[1], red)) {
+      const m = faseModelo(otros[0], bq.list, red, bq.r);
+      [...m.cuerpo, ...m.deficiencia, ...m.subsanacion, ...m.nota].forEach(p => {
+        const vi = /^[-·•–]\s*/.test(p);
+        if (vi || !bq.r.descripcion?.trim()) { ensure(lhDe(FS)); fuente("L", FS, TXT); doc.text("-", ML + 1.5, y + lhDe(FS) * 0.75); parrafo([{ t: p.replace(/^[-·•–]\s*/, "") }], { indent: 6, after: 1 }); }
+        else parrafo([{ t: p }]);
+      });
+      fotosFase(await fotosDe(bq.fotos || bq.list));
+    }
   }
 
   // Firmas
@@ -2024,22 +2225,28 @@ async function construirDocx(o = curObra(), v = curVisita(), lista = apuntesOrde
   let otros = null;
   for (const [fase, list] of apuntesPorFase(o, lista)) {
     if (esOtros(fase)) { otros = [fase, list]; continue; }
-    const m = faseModelo(fase, list, red);
-    const ims = await fotosDe(list), juntas = ims.length > 0; // el texto se mantiene con la primera fila de fotos
-    hijos.push(titulo(fase, 360));
-    (m.cuerpo.length ? m.cuerpo : [""]).forEach(p => hijos.push(P([L(p)], { after: 140, keepNext: juntas })));
-    etiqueta("DEFICIENCIA", m.deficiencia, false, juntas);
-    etiqueta("SUBSANACIÓN", m.subsanacion, false, juntas);
-    etiqueta("NOTA", m.nota, true, juntas);
-    await fotosFase(ims);
+    let primero = true;
+    for (const bq of bloquesFase(fase, list, red)) {
+      const m = faseModelo(fase, bq.list, red, bq.r);
+      const ims = await fotosDe(bq.fotos || bq.list), juntas = ims.length > 0; // el texto se mantiene con la primera fila de fotos
+      if (primero) hijos.push(titulo(fase, 360));
+      (m.cuerpo.length ? m.cuerpo : (primero ? [""] : [])).forEach(p => hijos.push(P([L(p)], { after: 140, keepNext: juntas })));
+      primero = false;
+      etiqueta("DEFICIENCIA", m.deficiencia, false, juntas);
+      etiqueta("SUBSANACIÓN", m.subsanacion, false, juntas);
+      etiqueta("NOTA", m.nota, true, juntas);
+      await fotosFase(ims);
+    }
   }
   hijos.push(titulo("Otros", 0, { pageBreak: true })); // la última hoja empieza en página nueva
   const vineta = (t) => P([L("-\t" + t)], { after: 40, indent: { left: 340, hanging: 340 } });
   if (otros) {
-    const m = faseModelo(otros[0], otros[1], red);
-    const items = [...m.cuerpo, ...m.deficiencia, ...m.subsanacion, ...m.nota];
-    items.forEach(p => { if (/^[-·•–]\s*/.test(p) || !redFase(red, otros[0]).descripcion?.trim()) hijos.push(vineta(p.replace(/^[-·•–]\s*/, ""))); else hijos.push(P([L(p)], { after: 140 })); });
-    await fotosFase(otros[1]);
+    for (const bq of bloquesFase(otros[0], otros[1], red)) {
+      const m = faseModelo(otros[0], bq.list, red, bq.r);
+      const items = [...m.cuerpo, ...m.deficiencia, ...m.subsanacion, ...m.nota];
+      items.forEach(p => { if (/^[-·•–]\s*/.test(p) || !bq.r.descripcion?.trim()) hijos.push(vineta(p.replace(/^[-·•–]\s*/, ""))); else hijos.push(P([L(p)], { after: 140 })); });
+      await fotosFase(await fotosDe(bq.fotos || bq.list));
+    }
   } else hijos.push(vineta(""));
 
   // Firmas
@@ -2202,10 +2409,10 @@ async function obraAlZip(raiz, o, set) {
       if (lista.length) { try { carpeta.file(`acta_${limpio(o.nombre)}_${v.fecha || ""}.docx`, await construirDocx(o, v, lista)); } catch { fallos++; } }
       const apuntes = []; let nf = 0, na = 0;
       for (const a of lista) {
-        const aj = { ...a, fotos: [], audio: [] };
+        const aj = { ...a, fotos: [], fotos_notas: {}, audio: [] };
         for (const f of a.fotos || []) {
           nf++; const nombre = `fotos/${String(nf).padStart(2, "0")}_${limpio(a.fase)}.jpg`;
-          try { carpeta.file(nombre, await traerArchivo(f)); aj.fotos.push(nombre); } catch { fallos++; }
+          try { carpeta.file(nombre, await traerArchivo(f)); aj.fotos.push(nombre); if (notasDe(f).length) aj.fotos_notas[nombre] = notasDe(f); } catch { fallos++; }
         }
         for (const au of audiosDe(a)) {
           na++;
@@ -2338,7 +2545,7 @@ async function importarZip(file, btn, estado) {
         for (const nombre of a.fotos || []) {
           const zf = typeof nombre === "string" && zip.file(`${base}${v.carpeta}/${nombre}`);
           if (!zf) { fallos++; continue; }
-          try { const r = await subir(await zf.async("blob"), "image/jpeg", "jpg", obraId, visitaId); URL.revokeObjectURL(r.localUrl); fotos.push({ path: r.path }); } catch { fallos++; }
+          try { const r = await subir(await zf.async("blob"), "image/jpeg", "jpg", obraId, visitaId); URL.revokeObjectURL(r.localUrl); const nt = Array.isArray(a.fotos_notas?.[nombre]) ? a.fotos_notas[nombre] : []; fotos.push(nt.length ? { path: r.path, notas: nt } : { path: r.path }); } catch { fallos++; }
         }
         const audios = [];
         for (const nombre of (Array.isArray(a.audio) ? a.audio : typeof a.audio === "string" ? [a.audio] : [])) {
@@ -2369,9 +2576,11 @@ async function importarZip(file, btn, estado) {
 }
 
 /* ---------- visor ---------- */
-function lightbox(url) {
+function lightbox(url, f) {
   const lb = document.getElementById("lightbox");
-  lb.replaceChildren(h("div", { class: "imgw", onclick: closeLightbox }, h("img", { src: url, alt: "Foto ampliada" })), h("div", { class: "bar" }, h("button", { class: "btn", onclick: closeLightbox }, "Cerrar")));
+  const big = h("img", { src: url, alt: "Foto ampliada" });
+  if (f && notasDe(f).length) fotoAnotada(f, 1600).then(u => { if (!lb.hidden) big.src = u; }).catch(() => {});
+  lb.replaceChildren(h("div", { class: "imgw", onclick: closeLightbox }, big), h("div", { class: "bar" }, h("button", { class: "btn", onclick: closeLightbox }, "Cerrar")));
   lb.hidden = false;
 }
 function closeLightbox() { const lb = document.getElementById("lightbox"); lb.hidden = true; lb.replaceChildren(); }
