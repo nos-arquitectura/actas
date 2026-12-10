@@ -61,3 +61,8 @@ Los datos, fotos y audios se guardan en Supabase; la web se publica gratis con G
 | `supabase/fase2.sql` | Actualización: personas de la obra y asistentes (solo para proyectos creados antes; ya incluida en `schema.sql`) |
 | `supabase/solo-admin-borra-obras.sql` | Opcional, para más adelante: solo el administrador puede eliminar obras (hay que poner el correo del administrador y cambiar `puedeBorrarObras` en `app.js`) |
 | `supabase/functions/redactar/` | Función de IA |
+
+## Tipografía del estudio (Stawix Sans Beam Body)
+Su licencia web no está confirmada y este repositorio y su web son públicos, así que **los archivos de la fuente no están en el repositorio**.
+La aplicación los descarga tras iniciar sesión desde un almacén privado de Supabase (`fuentes`, ver `supabase/fuentes.sql`), los guarda en la caché del dispositivo y los usa en pantalla y en el PDF. Si no cargan, usa Figtree.
+En el Word la fuente no se incrusta: se nombra ("SansBeam Body") y Word la usa si está instalada en ese ordenador.
