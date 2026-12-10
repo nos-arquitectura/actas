@@ -134,7 +134,7 @@ async function init() {
     if (ev === "PASSWORD_RECOVERY") S.needPassword = "recovery";
     const antes = S.session?.user?.id;
     S.session = session;
-    if (ev === "SIGNED_OUT") { S.me = null; S.loaded = false; S.obras = new Map(); render(); }
+    if (ev === "SIGNED_OUT") { S.fuenteEstudio = null; document.documentElement.classList.remove("fuente-estudio"); caches.delete(FUENTE_CACHE).catch(() => {}); S.me = null; S.loaded = false; S.obras = new Map(); render(); }
     else if (session && session.user.id !== antes) setTimeout(arrancarDatos, 0);
   });
   const { data, error: errSesion } = await S.sb.auth.getSession();
@@ -156,6 +156,7 @@ let arrancando = false;
 async function arrancarDatos() {
   if (arrancando || !S.session) return;
   arrancando = true;
+  cargarFuenteEstudio(); // sin esperar: mientras tanto se ve Figtree
   await cargarLocal();
   try {
     if (S.sesionOffline) throw new TypeError("Failed to fetch (sin conexión)");
@@ -1637,10 +1638,46 @@ function logoDoc() {
   return logoP;
 }
 
-/* Tipografía en PDF y Word (Figtree, licencia OFL): Light para el texto, Regular para títulos y etiquetas */
+/* Tipografía del estudio (Stawix Sans Beam Body): su licencia web no está confirmada, así que los archivos NO están en el
+   repositorio ni en la web pública. Viven en un almacén privado de Supabase (bucket "fuentes", solo lectura con sesión iniciada;
+   ver supabase/fuentes.sql) y se descargan tras entrar. Se guardan en la caché del dispositivo para abrir sin red.
+   Si no cargan, se sigue con Figtree (OFL) sin ningún fallo. */
+const FUENTE_ESTUDIO = [["light", "300"], ["regular", "400"], ["medium", "500"], ["bold", "700"]];
+const FUENTE_CACHE = "nos-fuentes-v1";
+async function cargarFuenteEstudio() {
+  if (S.fuenteEstudio || S.fuenteCargando || !S.sb) return;
+  S.fuenteCargando = true;
+  try {
+    const cache = await caches.open(FUENTE_CACHE).catch(() => null);
+    const bytes = {};
+    for (const [n] of FUENTE_ESTUDIO) {
+      const clave = "fuente-" + n;
+      let buf = null;
+      try { const hit = cache && await cache.match(clave); if (hit) buf = await hit.arrayBuffer(); } catch {}
+      if (!buf && !S.sesionOffline && navigator.onLine) {
+        try {
+          const { data, error } = await S.sb.storage.from("fuentes").download(`stawix-${n}.ttf`);
+          if (!error && data) { buf = await data.arrayBuffer(); cache?.put(clave, new Response(buf.slice(0))).catch(() => {}); }
+        } catch {}
+      }
+      if (buf) bytes[n] = new Uint8Array(buf);
+    }
+    for (const [n, peso] of FUENTE_ESTUDIO) {
+      if (!bytes[n]) continue;
+      try { const ff = new FontFace("Stawix", bytes[n].slice().buffer, { weight: peso }); await ff.load(); document.fonts.add(ff); } catch { delete bytes[n]; }
+    }
+    if (bytes.light && bytes.regular) S.fuenteEstudio = bytes;
+    if (bytes.regular) document.documentElement.classList.add("fuente-estudio");
+  } catch {}
+  S.fuenteCargando = false;
+}
+
+/* Tipografía en PDF y Word: Light para el texto, Regular para títulos y etiquetas.
+   La del estudio si se ha podido cargar; si no, Figtree (licencia OFL). */
 let fuentesP;
 function fuentes() {
-  fuentesP ||= Promise.all(["300", "400"].map(w => fetch(`fonts/figtree-${w}.ttf`).then(r => r.ok ? r.arrayBuffer() : null))).then(([l, n]) => (l && n) ? { light: new Uint8Array(l), normal: new Uint8Array(n) } : null).catch(() => null);
+  if (S.fuenteEstudio) return Promise.resolve({ light: S.fuenteEstudio.light, normal: S.fuenteEstudio.regular, estudio: true });
+  fuentesP ||= Promise.all(["300", "400"].map(w => fetch(`fonts/figtree-${w}.ttf`).then(r => r.ok ? r.arrayBuffer() : null))).then(([l, n]) => (l && n) ? { light: new Uint8Array(l), normal: new Uint8Array(n), estudio: false } : null).catch(() => null);
   return fuentesP;
 }
 function bytesBase64(u8) { let s = ""; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); }
@@ -1837,7 +1874,7 @@ function dibujarNotas(g, notas, W, H) {
       g.lineTo(x2 - cab * Math.cos(ang + 0.5), y2 - cab * Math.sin(ang + 0.5)); g.closePath(); g.fill();
     } else if (n.t === "x" && n.txt) {
       const fs = Math.max(10, (n.s || NOTA_TEXTO) * W);
-      g.font = `700 ${fs}px Figtree, system-ui, sans-serif`; g.textBaseline = "top"; g.lineWidth = Math.max(2, fs / 6);
+      g.font = `700 ${fs}px Stawix, Figtree, system-ui, sans-serif`; g.textBaseline = "top"; g.lineWidth = Math.max(2, fs / 6);
       const claro = /^#(fff|ffffff|fdd835)$/i.test(n.c || "");
       String(n.txt).split("\n").forEach((l, i) => { g.strokeStyle = claro ? "#000" : "#fff"; g.strokeText(l, n.x * W, n.y * H + i * fs * 1.15); g.fillText(l, n.x * W, n.y * H + i * fs * 1.15); });
     }
@@ -1961,9 +1998,10 @@ async function construirPdf(o = curObra(), v = curVisita(), lista = apuntesOrden
   let FL = "helvetica", FR = "helvetica", SR = "bold";
   if (fu) {
     try {
-      doc.addFileToVFS("Figtree-Light.ttf", bytesBase64(fu.light)); doc.addFont("Figtree-Light.ttf", "FigtreeLight", "normal");
-      doc.addFileToVFS("Figtree-Regular.ttf", bytesBase64(fu.normal)); doc.addFont("Figtree-Regular.ttf", "Figtree", "normal");
-      FL = "FigtreeLight"; FR = "Figtree"; SR = "normal";
+      const nf = fu.estudio ? "Stawix" : "Figtree";
+      doc.addFileToVFS(nf + "-Light.ttf", bytesBase64(fu.light)); doc.addFont(nf + "-Light.ttf", nf + "Light", "normal");
+      doc.addFileToVFS(nf + "-Regular.ttf", bytesBase64(fu.normal)); doc.addFont(nf + "-Regular.ttf", nf, "normal");
+      FL = nf + "Light"; FR = nf; SR = "normal";
     } catch {}
   }
   const W = 210, H = 297, ML = 20, CW = W - 2 * ML, TOP = 44, BOTTOM = 262;
@@ -2148,7 +2186,7 @@ async function construirDocx(o = curObra(), v = curVisita(), lista = apuntesOrde
   const { Document, Packer, Paragraph, TextRun, Table, TableRow, TableCell, WidthType, AlignmentType, ImageRun, BorderStyle, Footer, Header, TableLayoutType } = D;
   const red = { ...(v.redaccion || {}), ...(v.id === S.route.visitaId ? (S.visitaQueue.redaccion || {}) : {}) };
   const fu = await fuentes();
-  const FL = fu ? "Figtree Light" : "Calibri Light", FR = fu ? "Figtree" : "Calibri";
+  const FL = fu?.estudio ? "SansBeam Body Light" : fu ? "Figtree Light" : "Calibri Light", FR = fu?.estudio ? "SansBeam Body" : fu ? "Figtree" : "Calibri";
   const TXT = "5A5A5A", OSC = "1E1E1E", GRIS = "9B9B9B";
   const FS = 16; // 8 pt
   const ninguno = { style: BorderStyle.NONE, size: 0, color: "FFFFFF" };
@@ -2285,7 +2323,7 @@ async function construirDocx(o = curObra(), v = curVisita(), lista = apuntesOrde
   ] })] })] });
 
   const doc = new Document({
-    fonts: fu ? [{ name: "Figtree Light", data: fu.light, characterSet: D.CharacterSet.ANSI }, { name: "Figtree", data: fu.normal, characterSet: D.CharacterSet.ANSI }] : undefined,
+    fonts: fu && !fu.estudio ? [{ name: "Figtree Light", data: fu.light, characterSet: D.CharacterSet.ANSI }, { name: "Figtree", data: fu.normal, characterSet: D.CharacterSet.ANSI }] : undefined,
     creator: "nos arquitectura", title: `Acta de visita ${o.nombre || ""} ${fmtFecha(v.fecha)}`,
     styles: { default: { document: { run: { font: FL, size: FS, color: TXT } } } },
     sections: [{

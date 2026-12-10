@@ -1,4 +1,4 @@
-/* Tipografía Figtree (licencia SIL OFL, libre para web: fonts/OFL-Figtree.txt) */
+/* Tipografía Figtree (licencia SIL OFL, libre para web: fonts/OFL-Figtree.txt). La del estudio ("Stawix") se carga por JavaScript desde un almacén privado y no está en el repositorio. */
 @font-face { font-family: "Figtree"; src: url("fonts/figtree-400.woff2") format("woff2"); font-weight: 400; font-display: swap; }
 @font-face { font-family: "Figtree"; src: url("fonts/figtree-500.woff2") format("woff2"); font-weight: 500; font-display: swap; }
 @font-face { font-family: "Figtree"; src: url("fonts/figtree-700.woff2") format("woff2"); font-weight: 600 700; font-display: swap; }
@@ -19,7 +19,7 @@
   --ok-soft: #e3efe8;
   --rec: #c8372b;
   --shade: rgba(0,0,0,.9);
-  --font: "Figtree", "Helvetica Neue", -apple-system, BlinkMacSystemFont, Arial, sans-serif;
+  --font: "Stawix", "Figtree", "Helvetica Neue", -apple-system, BlinkMacSystemFont, Arial, sans-serif;
 }
 
 /* Tema oscuro: solo si la persona lo activa desde la app (por defecto, claro) */
